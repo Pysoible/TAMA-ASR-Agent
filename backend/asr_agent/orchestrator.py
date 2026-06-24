@@ -134,7 +134,7 @@ class AsrAgentOrchestrator:
             if not candidates:
                 return {"ok": True, "filename": filename, "text_chars": len(text),
                         "n_extracted": 0, "candidates": [], "note": "未抽到候选词"}
-            review = asr_tools.review_candidates(candidates)
+            review = asr_tools.review_candidates(candidates, open_domain=True)
             if not review.get("ok"):
                 return review
             review.update({"filename": filename, "text_chars": len(text), "n_extracted": len(candidates)})

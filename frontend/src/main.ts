@@ -34,6 +34,8 @@ const state: {
 };
 
 const DOMAINS = ['制造行业', '公共事业与政府机构', '房产', '金融行业', '能源', '路建', '建筑', '建材', '资源与重工业', '商贸与零售行业'];
+// GB/T 4754-2017 国民经济行业分类 20 门类 — 新领域从这里取（与后端一致）
+const GB_SECTIONS = ['农、林、牧、渔业', '采矿业', '制造业', '电力、热力、燃气及水生产和供应业', '建筑业', '批发和零售业', '交通运输、仓储和邮政业', '住宿和餐饮业', '信息传输、软件和信息技术服务业', '金融业', '房地产业', '租赁和商务服务业', '科学研究和技术服务业', '水利、环境和公共设施管理业', '居民服务、修理和其他服务业', '教育', '卫生和社会工作', '文化、体育和娱乐业', '公共管理、社会保障和社会组织', '国际组织'];
 
 let ingestText = '';
 let perDomain = 6;
@@ -454,7 +456,10 @@ function reviewScreen(): HTMLElement {
   const title = el('div', 'screen-title');
   title.append(el('h2', undefined, '文档挖词复核'));
   const p = state.proposal;
-  if (p?.ok) title.append(el('span', 'count-pill', `${p.filename || ''} · 通过 ${p.n_accept ?? 0} / 拒绝 ${p.n_reject ?? 0} / 已有 ${p.n_dup ?? 0}`));
+  if (p?.ok) {
+    const nNew = p.n_new_domain ? ` · 新领域 ${p.n_new_domain}` : '';
+    title.append(el('span', 'count-pill', `${p.filename || ''} · 通过 ${p.n_accept ?? 0} / 拒绝 ${p.n_reject ?? 0} / 已有 ${p.n_dup ?? 0}${nNew}`));
+  }
   hd.append(back, title, el('div', 'spacer'));
   card.append(hd);
 
@@ -483,16 +488,21 @@ function reviewControls(): HTMLElement {
   const mt = el('input', 'mini-input') as HTMLInputElement;
   mt.type = 'text'; mt.placeholder = '手动补一个词'; mt.value = manualTerm;
   mt.addEventListener('input', () => { manualTerm = mt.value; });
-  const sel = el('select', 'dom-select') as HTMLSelectElement;
-  for (const d of DOMAINS) {
-    const o = el('option', undefined, d) as HTMLOptionElement;
-    o.value = d; if (d === manualDomain) o.selected = true;
-    sel.append(o);
-  }
-  sel.addEventListener('change', () => { manualDomain = sel.value; });
+  // domain: pick an existing one OR type a new one (datalist = 10 known + any new
+  // domains surfaced in the current proposal)
+  const sel = el('input', 'dom-select') as HTMLInputElement;
+  sel.setAttribute('list', 'dom-options');
+  sel.placeholder = '领域（可新建）';
+  sel.value = manualDomain;
+  sel.addEventListener('input', () => { manualDomain = sel.value; });
+  const dl = document.createElement('datalist');
+  dl.id = 'dom-options';
+  const known = new Set<string>([...DOMAINS, ...GB_SECTIONS]);
+  for (const c of (state.proposal?.candidates || []) as JsonMap[]) if (c.domain) known.add(c.domain);
+  for (const d of known) { const o = document.createElement('option'); o.value = d; dl.append(o); }
   const addb = el('button', 'secondary', '加入') as HTMLButtonElement;
   addb.addEventListener('click', addManual);
-  left.append(mt, sel, addb);
+  left.append(mt, sel, dl, addb);
 
   const n = selectedItems().length;
   const commit = el('button', undefined, `确认入库 ${n} 个`) as HTMLButtonElement;
@@ -523,6 +533,7 @@ function reviewRow(c: JsonMap): HTMLElement {
   top.append(el('span', 'rr-term', escapeHtml(c.term)));
   top.append(el('span', `st st-${c.status}`, statusLabel(c.status)));
   if (c.domain) top.append(el('span', 'rr-dom', escapeHtml(c.domain)));
+  if (c.is_new_domain) top.append(el('span', 'st st-new', '新领域'));
   if (c.final_score != null) top.append(el('span', 'rr-score', `final ${c.final_score}`));
   else if (c.confusability != null) top.append(el('span', 'rr-score', `confus ${c.confusability}`));
   main.append(top);
@@ -561,7 +572,7 @@ function emptyReviewNote(p: JsonMap): HTMLElement {
   const chars = p.text_chars || 0;
   const msg = chars === 0
     ? '未从文件中读到文字。如果是扫描型 PDF / 纯图片 PDF，请把页面导出为图片（jpg·png）再上传，走 OCR 识别。'
-    : `已读取约 ${chars} 字，但没抽到属于本系统这 10 个行业领域的候选词——文档内容可能不在覆盖范围内（仅面向：制造行业、公共事业与政府机构、房产、金融行业、能源、路建、建筑、建材、资源与重工业、商贸与零售行业）。若你确认其中有该入库的词，可用上方「手动补一个词」直接添加。`;
+    : `已读取约 ${chars} 字，但没抽到「可能被 ASR 识别错」的专业词（普通常用词不会入库）。若你确认其中有该入库的词，可用上方「手动补一个词」直接添加，并填写它所属的领域（可新建）。`;
   box.append(el('div', 'er-msg', msg));
   return box;
 }
@@ -743,7 +754,9 @@ function connectSSE() {
         const p = msg.data?.proposal;
         state.proposal = p || state.proposal;
         state.proposalRunning = false;
-        state.selection = new Set(((p?.candidates || []) as JsonMap[]).filter((c) => c.status === 'accept').map((c) => c.term));
+        // auto-select judge-accepted terms, but NOT new-domain ones — adding a new
+        // domain is the user's explicit call, so leave those unchecked by default.
+        state.selection = new Set(((p?.candidates || []) as JsonMap[]).filter((c) => c.status === 'accept' && !c.is_new_domain).map((c) => c.term));
         state.view = 'review';
         render();
         return;

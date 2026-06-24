@@ -228,6 +228,7 @@ input.file-input::file-selector-button:hover { border-color: var(--accent); back
 .st-reject { color: var(--red); background: var(--red-soft); }
 .st-duplicate { color: var(--subtle); background: var(--surface-soft); }
 .st-manual { color: var(--accent-dark); background: var(--surface); border: 1px solid var(--accent); }
+.st-new { color: var(--blue); background: var(--blue-soft); border: 1px solid var(--blue); }
 .st-error { color: var(--amber); background: var(--amber-soft); }
 .ghost-x { min-height: 24px; padding: 0 8px; margin-left: auto; background: transparent; color: var(--muted); border: none; font-size: 14px; }
 .ghost-x:hover:not(:disabled) { color: var(--red); box-shadow: none; transform: none; }

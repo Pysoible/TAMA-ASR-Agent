@@ -19,10 +19,75 @@ sys.path on first use and import only the light modules (domain_terms, pypinyin)
 from __future__ import annotations
 
 import os
+import re
 import sys
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
+
+# GB/T 4754-2017 国民经济行业分类 —— 20 个门类（标准顶层类目）。
+# 新领域必须从「现有领域 + 这 20 个标准门类」里取，保证与词库既有分类口径一致。
+GB_T_4754_SECTIONS = [
+    "农、林、牧、渔业", "采矿业", "制造业", "电力、热力、燃气及水生产和供应业", "建筑业",
+    "批发和零售业", "交通运输、仓储和邮政业", "住宿和餐饮业", "信息传输、软件和信息技术服务业",
+    "金融业", "房地产业", "租赁和商务服务业", "科学研究和技术服务业", "水利、环境和公共设施管理业",
+    "居民服务、修理和其他服务业", "教育", "卫生和社会工作", "文化、体育和娱乐业",
+    "公共管理、社会保障和社会组织", "国际组织",
+]
+
+
+def _norm_domain(s: str) -> str:
+    return re.sub(r"[\s、，,（）()和及]", "", s or "")
+
+
+def allowed_domains() -> list[str]:
+    """既有 10 领域 + GB/T 4754 的 20 门类（去重，保序）。"""
+    _ensure_importable()
+    from domain_terms import config  # noqa: WPS433
+
+    out, seen = [], set()
+    for d in list(config.DOMAINS) + GB_T_4754_SECTIONS:
+        if d not in seen:
+            seen.add(d)
+            out.append(d)
+    return out
+
+
+# 常见口语领域名 -> GB/T 4754 门类（应对判别器偶尔不照搬清单）
+_DOMAIN_ALIASES = {
+    "医疗": "卫生和社会工作", "医疗健康": "卫生和社会工作", "医学": "卫生和社会工作",
+    "卫生": "卫生和社会工作", "健康": "卫生和社会工作", "生物医药": "卫生和社会工作",
+    "信息技术": "信息传输、软件和信息技术服务业", "it": "信息传输、软件和信息技术服务业",
+    "互联网": "信息传输、软件和信息技术服务业", "软件": "信息传输、软件和信息技术服务业",
+    "通信": "信息传输、软件和信息技术服务业", "计算机": "信息传输、软件和信息技术服务业",
+    "法律": "租赁和商务服务业", "法务": "租赁和商务服务业",
+    "农业": "农、林、牧、渔业", "交通": "交通运输、仓储和邮政业", "物流": "交通运输、仓储和邮政业",
+    "餐饮": "住宿和餐饮业", "酒店": "住宿和餐饮业", "环保": "水利、环境和公共设施管理业",
+    "环境": "水利、环境和公共设施管理业", "科研": "科学研究和技术服务业",
+    "文化": "文化、体育和娱乐业", "体育": "文化、体育和娱乐业", "娱乐": "文化、体育和娱乐业",
+    "传媒": "文化、体育和娱乐业",
+}
+
+
+def canonical_domain(name: str) -> str | None:
+    """把判别器给的领域名规范化到允许集合里的标准名；映射不上返回 None。"""
+    if not name:
+        return None
+    allowed = allowed_domains()
+    nmap = {_norm_domain(a): a for a in allowed}
+    n = _norm_domain(name)
+    if n in nmap:
+        return nmap[n]
+    if n in {_norm_domain(k): None for k in _DOMAIN_ALIASES} or name.strip().lower() in _DOMAIN_ALIASES:
+        alias = _DOMAIN_ALIASES.get(name.strip().lower()) or next(
+            (v for k, v in _DOMAIN_ALIASES.items() if _norm_domain(k) == n), None)
+        if alias:
+            return alias
+    for a in allowed:  # 宽松包含匹配（应对门类名长短差异）
+        na = _norm_domain(a)
+        if n and (n in na or na in n):
+            return a
+    return None
 
 DEFAULT_DOMAINTERMS_ROOT = "/Users/panyibo/ASR_domainterms"
 
@@ -207,11 +272,11 @@ def _ocr_image(content: bytes) -> str:
 
 
 _EXTRACT_SYSTEM = (
-    "你是领域术语抽取器。从给定文本里挑出**中文专业术语/领域词**，目标是『属于这10个行业领域、"
-    "且语音识别(ASR)可能识别错』的词：制造行业、公共事业与政府机构、房产、金融行业、能源、路建、建筑、"
-    "建材、资源与重工业、商贸与零售行业。规则：①每个词 2-8 个汉字；②去掉太常见的通用词(如 公司/管理/工作)"
-    "和纯数字/英文/人名/公司名/地名；③偏向生僻、近音易混、行业黑话的词；④只输出 JSON 数组，形如 "
-    '["坍落度","稀浆封层"]，不要任何解释。'
+    "你是专业术语抽取器。从给定文本里挑出**中文专业术语/领域词**，目标是『语音识别(ASR)可能识别错』"
+    "的专业词——**不限行业领域**（制造、医疗、信息技术、法律、教育、金融、能源、建筑……都可以）。"
+    "规则：①每个词 2-8 个汉字；②去掉太常见的通用词(如 公司/管理/工作)和纯数字/英文/人名/公司名/地名；"
+    "③偏向生僻、近音易混、行业黑话的词；④只输出 JSON 数组，形如 "
+    '["坍落度","房室传导阻滞"]，不要任何解释。'
 )
 
 
@@ -241,10 +306,79 @@ def extract_candidates_from_text(text: str, max_terms: int = 40) -> list[str]:
     return out
 
 
-def review_candidates(terms: list[str], concurrency: int = 6) -> dict[str, Any]:
-    """Dedup-check + 3-gate judge each candidate CONCURRENTLY, no writes.
+def _open_judge_system() -> str:
+    from domain_terms import config  # noqa: WPS433
 
-    Returns a verdict per term so the frontend can let the user override.
+    existing = "、".join(config.DOMAINS)
+    sections = "、".join(GB_T_4754_SECTIONS)
+    return (
+        "你判断一个中文词，用于语音识别(ASR)领域纠错词库。请判断：\n"
+        "1) 它属于哪个领域。**domain 字段必须从下面两个清单里原样选一个，不得自创名称**：\n"
+        f"   【现有领域】（优先选）：{existing}\n"
+        f"   【GB/T 4754 标准门类】（现有领域都不合适时，从这里选最贴切的一个）：{sections}\n"
+        "2) domain_fit：0-1，该词确实属于所选领域的把握。\n"
+        "3) confusability：0-1，ASR 是否容易把它识别错——生僻字/近音混淆/有同音更常用词→高分；"
+        "像『医院』『公司』这种常见、不易错的词→接近 0。\n"
+        "4) confusable_terms：2-4 个该词最可能被 ASR 写错的同音/近音词。\n"
+        '只输出 JSON：{"domain":"...","domain_fit":0.x,"confusability":0.x,'
+        '"confusable_terms":["...","..."],"reason":"一句话"}。不要任何解释。'
+    )
+
+
+def _judge_open(term: str) -> dict[str, Any]:
+    """Open-domain judge: domain constrained to (existing 10 + GB/T 4754 门类).
+
+    Never rejects on domain membership; only the ASR-confusability bar applies.
+    The returned domain is canonicalized to a standard category name.
+    """
+    from domain_terms import config, llm_client  # noqa: WPS433
+
+    try:
+        data = llm_client.chat_json(
+            [{"role": "system", "content": _open_judge_system()}, {"role": "user", "content": term}],
+            max_tokens=2000, temperature=0.2,
+        )
+    except Exception as exc:
+        return {"term": term, "status": "error", "reason": str(exc)}
+    if not isinstance(data, dict):
+        return {"term": term, "status": "error", "reason": "判别返回非预期格式"}
+
+    raw_domain = (data.get("domain") or "").strip()
+    domain = canonical_domain(raw_domain)
+    try:
+        fit = float(data.get("domain_fit") or 0)
+        confus = float(data.get("confusability") or 0)
+    except (TypeError, ValueError):
+        fit, confus = 0.0, 0.0
+    cf = [c for c in (data.get("confusable_terms") or []) if isinstance(c, str)]
+
+    if not domain:
+        return {"term": term, "status": "reject", "domain": raw_domain or None,
+                "domain_fit": round(fit, 3), "confusability": round(confus, 3),
+                "final_score": 0.0, "confusable_terms": cf,
+                "reason": f"领域不在标准类目（{raw_domain or '未给出'}）", "is_new_domain": False}
+
+    accepted = confus >= config.CONFUSABILITY_MIN
+    reason = (data.get("reason", "") or "ASR 易错的专业词") if accepted else f"confusability<{config.CONFUSABILITY_MIN} (ASR 不易错)"
+    return {
+        "term": term,
+        "status": "accept" if accepted else "reject",
+        "domain": domain,
+        "domain_fit": round(fit, 3),
+        "confusability": round(confus, 3),
+        "final_score": round(fit * confus, 3),
+        "confusable_terms": cf,
+        "reason": reason,
+        "is_new_domain": domain not in config.DOMAINS,
+    }
+
+
+def review_candidates(terms: list[str], concurrency: int = 6, open_domain: bool = False) -> dict[str, Any]:
+    """Dedup-check + judge each candidate CONCURRENTLY, no writes.
+
+    open_domain=False → the strict 10-domain pipeline judge.
+    open_domain=True  → name any domain (new ones flagged is_new_domain), only the
+    ASR-confusability bar applies. Returns a verdict per term for user override.
     """
     from concurrent.futures import ThreadPoolExecutor
 
@@ -269,11 +403,11 @@ def review_candidates(terms: list[str], concurrency: int = 6) -> dict[str, Any]:
         seen.add(term)
         is_dup, why = dic.is_duplicate(term)
         if is_dup:
-            results.append({"term": term, "status": "duplicate", "reason": why})
+            results.append({"term": term, "status": "duplicate", "reason": why, "is_new_domain": False})
         else:
             uniq.append(term)
 
-    def _judge(term: str) -> dict[str, Any]:
+    def _judge_strict(term: str) -> dict[str, Any]:
         try:
             v = pipeline.score_candidate(term)
         except Exception as exc:
@@ -288,19 +422,22 @@ def review_candidates(terms: list[str], concurrency: int = 6) -> dict[str, Any]:
             "final_score": v.get("final_score"),
             "confusable_terms": v.get("confusable_terms") or [],
             "reason": v.get("reason", ""),
+            "is_new_domain": False,
         }
 
+    judge = _judge_open if open_domain else _judge_strict
     if uniq:
         with ThreadPoolExecutor(max_workers=max(1, min(concurrency, len(uniq)))) as pool:
-            results.extend(pool.map(_judge, uniq))
+            results.extend(pool.map(judge, uniq))
 
     order = {"accept": 0, "reject": 1, "duplicate": 2, "error": 3}
     results.sort(key=lambda r: (order.get(r["status"], 9), -(r.get("final_score") or 0)))
     n_accept = sum(1 for r in results if r["status"] == "accept")
     n_reject = sum(1 for r in results if r["status"] == "reject")
     n_dup = sum(1 for r in results if r["status"] == "duplicate")
+    n_new = sum(1 for r in results if r["status"] == "accept" and r.get("is_new_domain"))
     return {"ok": True, "n_total": len(results), "n_accept": n_accept,
-            "n_reject": n_reject, "n_dup": n_dup, "candidates": results}
+            "n_reject": n_reject, "n_dup": n_dup, "n_new_domain": n_new, "candidates": results}
 
 
 def commit_terms(items: list[dict[str, Any]]) -> dict[str, Any]:
@@ -309,7 +446,7 @@ def commit_terms(items: list[dict[str, Any]]) -> dict[str, Any]:
     """
     try:
         _ensure_importable()
-        from domain_terms import config, dictionary  # noqa: WPS433
+        from domain_terms import dictionary  # noqa: WPS433
     except Exception as exc:
         return {"ok": False, "error": f"无法加载 domain_terms: {exc}"}
 
@@ -320,7 +457,9 @@ def commit_terms(items: list[dict[str, Any]]) -> dict[str, Any]:
         domain = (item.get("domain") or "").strip()
         if not term:
             continue
-        if domain not in config.DOMAINS:
+        # Domain is no longer restricted to the original 10 — a non-empty domain
+        # the user approved may create a new class in the dictionary.
+        if not domain or len(domain) > 20:
             skipped.append({"term": term, "reason": f"domain 非法: {domain or '(空)'}"})
             continue
         is_dup, why = dic.is_duplicate(term)
