@@ -36,6 +36,21 @@
 
 结果（入库/丢弃/重复、新词列表、丢弃原因）通过 SSE 事件 `dictionary` / `dictionary_result` 实时回到前端。
 
+## 文档挖词 + 人工复核入库
+
+右栏「文档挖词」上传 txt / PDF → 后台自动：抽取文本 → 大模型抽候选领域词 → **并发**三关判别（不写库）→ 前端跳到「复核界面」。
+复核界面里每个候选带状态（判别通过 / 拒绝 / 词库已有）、领域、分数、易混词；用户可勾选要入库的（默认勾选「通过」的），
+也能**把判别拒绝的强行勾上**、或**手动补词**（选领域），最后「确认入库」。
+
+- `POST /api/dictionary/extract`（multipart 文件）→ 后台任务，SSE `proposal` / `proposal_ready`。
+- `POST /api/dictionary/commit` `{items:[{term,domain,...}]}` → 按用户最终选择写库（含强制添加项），落盘。
+
+## 领域词库浏览
+
+右栏词库统计表里**点击任一领域** → 跳到该领域详情页：显示该领域全部词（词 + 拼音 + 易混词 + 优先级），支持按词/拼音/易混词搜索。
+
+- `GET /api/dictionary/terms?domain=&q=&limit=&offset=`。
+
 底层能力直接复用 `ASR_domainterms` 仓库的代码（`domain_terms` 流水线 + `context_retrieval.EntityRetriever`），
 判别/生成/纠错由 DeepSeek 驱动（key 取自 `ASR_domainterms/.env` 的 `DEEPSEEK_API_KEY`）。
 agent 主循环由 Claude Code SDK 本机登录态驱动。

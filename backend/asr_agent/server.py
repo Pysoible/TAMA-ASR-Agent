@@ -6,7 +6,7 @@ import socket
 from typing import Any
 
 import uvicorn
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -42,6 +42,10 @@ class TranscribeRequest(BaseModel):
     top_k: int | None = None
 
 
+class CommitRequest(BaseModel):
+    items: list[dict[str, Any]]
+
+
 def create_app() -> FastAPI:
     workspace_path = default_workspace_path()
     dry_run = os.getenv("ASR_AGENT_DRY_RUN") == "true"
@@ -59,6 +63,7 @@ def create_app() -> FastAPI:
     app.state.realtime = realtime
     app.state.run_task = None
     app.state.dict_task = None
+    app.state.proposal_task = None
 
     @app.middleware("http")
     async def no_store_cache(request: Any, call_next: Any) -> Any:
@@ -76,11 +81,13 @@ def create_app() -> FastAPI:
             "llmConfig": orchestrator.get_llm_config(),
             "dictionaryStats": orchestrator.get_dictionary_stats(),
             "dictionaryResult": orchestrator.get_last_dictionary_result(),
+            "proposal": orchestrator.get_last_proposal(),
             "asrStatus": orchestrator.get_asr_status(),
             "dryRun": dry_run,
             "runtime": {
                 "running": _task_running(app.state.run_task) or orchestrator.is_running(),
                 "dictionaryRunning": _task_running(app.state.dict_task),
+                "proposalRunning": _task_running(app.state.proposal_task),
             },
         }
 
@@ -174,6 +181,29 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=409, detail="词库任务正在运行，请稍候")
         return {"accepted": True, "bootstrap": _bootstrap()}
 
+    @app.get("/api/dictionary/terms")
+    async def dictionary_terms(domain: str, q: str = "", limit: int = 1000, offset: int = 0) -> dict[str, Any]:
+        return orchestrator.get_domain_terms(domain, q=q, limit=limit, offset=offset)
+
+    @app.post("/api/dictionary/extract")
+    async def dictionary_extract(file: UploadFile = File(...)) -> dict[str, Any]:
+        current = app.state.proposal_task
+        if current is not None and not current.done():
+            raise HTTPException(status_code=409, detail="已有文档正在挖词，请稍候")
+        content = await file.read()
+        filename = file.filename or "upload.txt"
+        app.state.proposal_task = asyncio.create_task(_run_extract(orchestrator, filename, content, realtime))
+        realtime.publish("proposal", {"running": True})
+        return {"accepted": True, "filename": filename, "bootstrap": _bootstrap()}
+
+    @app.post("/api/dictionary/commit")
+    async def dictionary_commit(request: CommitRequest) -> dict[str, Any]:
+        if not request.items:
+            raise HTTPException(status_code=400, detail="没有要入库的词")
+        result = await orchestrator.run_commit(request.items)
+        realtime.publish("live", {"running": orchestrator.is_running()})
+        return {"result": result, "bootstrap": _bootstrap()}
+
     @app.post("/api/asr/transcribe")
     async def asr_transcribe(request: TranscribeRequest) -> dict[str, Any]:
         params: dict[str, Any] = {"audio": request.audio, "two_pass": request.two_pass}
@@ -213,6 +243,17 @@ async def _run_turn(orchestrator: AsrAgentOrchestrator, text: str, realtime: Rea
             print(f"[error] {message}", flush=True)
     finally:
         realtime.publish("live", {"running": orchestrator.is_running()})
+
+
+async def _run_extract(orchestrator: AsrAgentOrchestrator, filename: str, content: bytes, realtime: RealtimeEventBroker) -> None:
+    try:
+        result = await orchestrator.run_extract(filename, content)
+        realtime.publish("proposal_ready", {"proposal": result})
+    except Exception as exc:
+        realtime.publish("error", {"message": f"文档挖词失败: {exc}"})
+        print(f"[extract error] {exc}", flush=True)
+    finally:
+        realtime.publish("proposal", {"running": False})
 
 
 async def _run_dict_op(orchestrator: AsrAgentOrchestrator, params: dict[str, Any], realtime: RealtimeEventBroker) -> None:

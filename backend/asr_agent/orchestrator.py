@@ -33,6 +33,7 @@ class AsrAgentOrchestrator:
         self._runner: SdkRunner | None = None
         self._event_sink: Callable[[str, dict[str, Any]], None] | None = None
         self._last_dictionary_result: dict[str, Any] | None = None
+        self._last_proposal: dict[str, Any] | None = None
 
     # ---- lifecycle ---------------------------------------------------------
     def initialize(self, reporter: Callable[[str], None] | None = None) -> None:
@@ -113,6 +114,41 @@ class AsrAgentOrchestrator:
 
     def get_last_dictionary_result(self) -> dict[str, Any] | None:
         return self._last_dictionary_result
+
+    def get_domain_terms(self, domain: str, q: str = "", limit: int = 1000, offset: int = 0) -> dict[str, Any]:
+        return asr_tools.list_domain_terms(domain, q=q, limit=limit, offset=offset)
+
+    def get_last_proposal(self) -> dict[str, Any] | None:
+        return self._last_proposal
+
+    async def run_extract(self, filename: str, content: bytes) -> dict[str, Any]:
+        """Extract candidate terms from an uploaded doc and judge them (no writes)."""
+        import asyncio
+
+        def _work() -> dict[str, Any]:
+            try:
+                text = asr_tools.extract_text_from_upload(filename, content)
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+            candidates = asr_tools.extract_candidates_from_text(text)
+            if not candidates:
+                return {"ok": True, "filename": filename, "text_chars": len(text),
+                        "n_extracted": 0, "candidates": [], "note": "未抽到候选词"}
+            review = asr_tools.review_candidates(candidates)
+            if not review.get("ok"):
+                return review
+            review.update({"filename": filename, "text_chars": len(text), "n_extracted": len(candidates)})
+            return review
+
+        result = await asyncio.to_thread(_work)
+        self._last_proposal = result
+        return result
+
+    async def run_commit(self, items: list[dict[str, Any]]) -> dict[str, Any]:
+        import asyncio
+
+        result = await asyncio.to_thread(asr_tools.commit_terms, items)
+        return result
 
     async def run_dictionary_op(self, params: dict[str, Any]) -> dict[str, Any]:
         """Run update_dictionary (ingest/generate) off-thread, deterministically.

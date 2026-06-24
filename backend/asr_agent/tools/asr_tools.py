@@ -90,6 +90,198 @@ def dictionary_stats() -> dict[str, Any]:
     }
 
 
+def list_domain_terms(domain: str, q: str = "", limit: int = 1000, offset: int = 0) -> dict[str, Any]:
+    """Return the actual terms in one domain (for the domain-detail view)."""
+    try:
+        dic = _load_dictionary()
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    q = (q or "").strip().lower()
+    rows = []
+    for t in dic.terms:
+        if t.get("domain") != domain:
+            continue
+        if q:
+            hay = (t.get("term", "") + " " + t.get("pinyin", "") + " " + " ".join(t.get("confusable_terms", []))).lower()
+            if q not in hay:
+                continue
+        rows.append({
+            "term": t.get("term", ""),
+            "subdomain": t.get("subdomain", ""),
+            "pinyin": t.get("pinyin", ""),
+            "confusable_terms": t.get("confusable_terms", []),
+            "priority": t.get("priority", ""),
+            "review_status": t.get("review_status", ""),
+            "final_score": (t.get("auto_meta") or {}).get("final_score"),
+        })
+    rows.sort(key=lambda r: ((r["final_score"] is None), -(r["final_score"] or 0), r["term"]))
+    total = len(rows)
+    return {"ok": True, "domain": domain, "total": total, "terms": rows[offset:offset + limit]}
+
+
+# ---------------------------------------------------------------------------
+# Document mining: extract -> review (concurrent judge, no writes) -> commit
+# ---------------------------------------------------------------------------
+def extract_text_from_upload(filename: str, content: bytes) -> str:
+    """Plain text from a .txt / .md / .pdf upload."""
+    name = (filename or "").lower()
+    if name.endswith(".pdf"):
+        try:
+            import io
+
+            from pypdf import PdfReader  # noqa: WPS433
+        except Exception as exc:
+            raise RuntimeError(f"未安装 pypdf，无法解析 PDF：{exc}") from exc
+        reader = PdfReader(io.BytesIO(content))
+        return "\n".join((page.extract_text() or "") for page in reader.pages)
+    # txt / md / anything else: best-effort decode
+    for enc in ("utf-8", "gb18030", "latin-1"):
+        try:
+            return content.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return content.decode("utf-8", "ignore")
+
+
+_EXTRACT_SYSTEM = (
+    "你是领域术语抽取器。从给定文本里挑出**中文专业术语/领域词**，目标是『属于这10个行业领域、"
+    "且语音识别(ASR)可能识别错』的词：制造行业、公共事业与政府机构、房产、金融行业、能源、路建、建筑、"
+    "建材、资源与重工业、商贸与零售行业。规则：①每个词 2-8 个汉字；②去掉太常见的通用词(如 公司/管理/工作)"
+    "和纯数字/英文/人名/公司名/地名；③偏向生僻、近音易混、行业黑话的词；④只输出 JSON 数组，形如 "
+    '["坍落度","稀浆封层"]，不要任何解释。'
+)
+
+
+def extract_candidates_from_text(text: str, max_terms: int = 40) -> list[str]:
+    if not (text or "").strip():
+        return []
+    _ensure_importable()
+    from domain_terms import llm_client  # noqa: WPS433
+
+    snippet = text.strip()[:6000]  # bound the prompt
+    messages = [
+        {"role": "system", "content": _EXTRACT_SYSTEM},
+        {"role": "user", "content": f"最多抽取 {max_terms} 个候选词。文本：\n{snippet}"},
+    ]
+    try:
+        data = llm_client.chat_json(messages, max_tokens=3000, temperature=0.3)
+    except Exception:
+        return []
+    out, seen = [], set()
+    for item in data if isinstance(data, list) else []:
+        term = (item if isinstance(item, str) else "").strip()
+        if term and 2 <= len(term) <= 8 and term not in seen:
+            seen.add(term)
+            out.append(term)
+        if len(out) >= max_terms:
+            break
+    return out
+
+
+def review_candidates(terms: list[str], concurrency: int = 6) -> dict[str, Any]:
+    """Dedup-check + 3-gate judge each candidate CONCURRENTLY, no writes.
+
+    Returns a verdict per term so the frontend can let the user override.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    try:
+        _ensure_importable()
+        from domain_terms import pipeline  # noqa: WPS433
+    except Exception as exc:
+        return {"ok": False, "error": f"无法加载判别流水线: {exc}"}
+
+    try:
+        dic = _load_dictionary()
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+    uniq: list[str] = []
+    results: list[dict[str, Any]] = []
+    seen = set()
+    for term in terms:
+        term = (term or "").strip()
+        if not term or term in seen:
+            continue
+        seen.add(term)
+        is_dup, why = dic.is_duplicate(term)
+        if is_dup:
+            results.append({"term": term, "status": "duplicate", "reason": why})
+        else:
+            uniq.append(term)
+
+    def _judge(term: str) -> dict[str, Any]:
+        try:
+            v = pipeline.score_candidate(term)
+        except Exception as exc:
+            return {"term": term, "status": "error", "reason": str(exc)}
+        return {
+            "term": term,
+            "status": "accept" if v.get("accepted") else "reject",
+            "domain": v.get("domain"),
+            "subdomain": v.get("subdomain"),
+            "domain_fit": v.get("domain_fit"),
+            "confusability": v.get("confusability"),
+            "final_score": v.get("final_score"),
+            "confusable_terms": v.get("confusable_terms") or [],
+            "reason": v.get("reason", ""),
+        }
+
+    if uniq:
+        with ThreadPoolExecutor(max_workers=max(1, min(concurrency, len(uniq)))) as pool:
+            results.extend(pool.map(_judge, uniq))
+
+    order = {"accept": 0, "reject": 1, "duplicate": 2, "error": 3}
+    results.sort(key=lambda r: (order.get(r["status"], 9), -(r.get("final_score") or 0)))
+    n_accept = sum(1 for r in results if r["status"] == "accept")
+    n_reject = sum(1 for r in results if r["status"] == "reject")
+    n_dup = sum(1 for r in results if r["status"] == "duplicate")
+    return {"ok": True, "n_total": len(results), "n_accept": n_accept,
+            "n_reject": n_reject, "n_dup": n_dup, "candidates": results}
+
+
+def commit_terms(items: list[dict[str, Any]]) -> dict[str, Any]:
+    """Add user-approved terms to the dictionary. Honors user overrides:
+    accepted-by-judge terms and force-added (judge-rejected/manual) terms alike.
+    """
+    try:
+        _ensure_importable()
+        from domain_terms import config, dictionary  # noqa: WPS433
+    except Exception as exc:
+        return {"ok": False, "error": f"无法加载 domain_terms: {exc}"}
+
+    dic = dictionary.Dictionary()
+    added, skipped = [], []
+    for item in items or []:
+        term = (item.get("term") or "").strip()
+        domain = (item.get("domain") or "").strip()
+        if not term:
+            continue
+        if domain not in config.DOMAINS:
+            skipped.append({"term": term, "reason": f"domain 非法: {domain or '(空)'}"})
+            continue
+        is_dup, why = dic.is_duplicate(term)
+        if is_dup:
+            skipped.append({"term": term, "reason": f"duplicate:{why}"})
+            continue
+        confus = float(item.get("confusability") or 0.7)
+        final = float(item.get("final_score") or 0.7)
+        entry = dictionary.make_entry(
+            term=term, domain=domain, subdomain=item.get("subdomain") or "",
+            confusable_terms=item.get("confusable_terms") or [],
+            confusability=confus, final_score=final,
+            source=item.get("source") or "doc_review",
+            rationale=item.get("rationale") or "user_approved",
+        )
+        entry["review_status"] = "user_approved"
+        dic.add(entry)
+        added.append({"term": term, "domain": domain})
+    if added:
+        dic.save()
+    return {"ok": True, "n_added": len(added), "n_skipped": len(skipped),
+            "dict_size": len(dic.terms), "added": added, "skipped": skipped}
+
+
 # ---------------------------------------------------------------------------
 # Tool 1: update_dictionary
 # ---------------------------------------------------------------------------

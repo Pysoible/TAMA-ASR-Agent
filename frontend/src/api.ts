@@ -18,6 +18,13 @@ export async function postJson<T = any>(url: string, body: JsonMap): Promise<T> 
   return payload;
 }
 
+export async function postForm<T = any>(url: string, body: FormData): Promise<T> {
+  const response = await fetch(url, { method: 'POST', body });
+  const payload = await readJsonResponse(response);
+  if (!response.ok) throw new Error(errorMessage(payload, response));
+  return payload;
+}
+
 async function readJsonResponse(response: Response) {
   const text = await response.text();
   if (!text) return null;

@@ -1,7 +1,7 @@
 import './styles.css';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
-import { fetchJson, postJson, type JsonMap } from './api';
+import { fetchJson, postJson, postForm, type JsonMap } from './api';
 
 marked.setOptions({ breaks: true, gfm: true });
 
@@ -18,13 +18,31 @@ const state: {
   asr: JsonMap | null;
   asrResult: JsonMap | null;
   asrRunning: boolean;
-} = { parts: [], dict: null, llm: null, running: false, sending: false, dictResult: null, dictRunning: false, asr: null, asrResult: null, asrRunning: false };
+  view: 'chat' | 'domain' | 'review';
+  domainData: JsonMap | null;
+  domainLoading: boolean;
+  proposal: JsonMap | null;
+  proposalRunning: boolean;
+  selection: Set<string>;
+  manual: JsonMap[];
+  commitResult: JsonMap | null;
+} = {
+  parts: [], dict: null, llm: null, running: false, sending: false,
+  dictResult: null, dictRunning: false, asr: null, asrResult: null, asrRunning: false,
+  view: 'chat', domainData: null, domainLoading: false,
+  proposal: null, proposalRunning: false, selection: new Set(), manual: [], commitResult: null,
+};
+
+const DOMAINS = ['制造行业', '公共事业与政府机构', '房产', '金融行业', '能源', '路建', '建筑', '建材', '资源与重工业', '商贸与零售行业'];
 
 let ingestText = '';
 let perDomain = 6;
 let dryRun = false;
 let audioPath = '';
 let audioTwoPass = true;
+let domainSearch = '';
+let manualTerm = '';
+let manualDomain = DOMAINS[0];
 
 const EXAMPLES = [
   '现在词库有多大？各领域分布如何？',
@@ -37,9 +55,16 @@ const app = document.getElementById('app')!;
 
 function render() {
   app.innerHTML = '';
-  app.append(topbar(), layout());
-  const stream = document.querySelector<HTMLElement>('.chat-stream');
-  if (stream) stream.scrollTop = stream.scrollHeight;
+  app.append(topbar());
+  if (state.view === 'domain') {
+    app.append(domainScreen());
+  } else if (state.view === 'review') {
+    app.append(reviewScreen());
+  } else {
+    app.append(layout());
+    const stream = document.querySelector<HTMLElement>('.chat-stream');
+    if (stream) stream.scrollTop = stream.scrollHeight;
+  }
 }
 
 function el(tag: string, cls?: string, html?: string): HTMLElement {
@@ -176,15 +201,18 @@ function rightRail(): HTMLElement {
   if (state.dict?.ok) head.append(el('span', 'count', `${state.dict.dict_size} 词`));
   dp.append(head);
   if (state.dict?.ok) {
+    dp.append(el('div', 'muted-note', '点击任一领域查看该领域全部词 →'));
     const counts: Record<string, number> = state.dict.domain_counts || {};
     const max = Math.max(1, ...Object.values(counts));
     const dist = el('div', 'dist');
     for (const [name, n] of Object.entries(counts).sort((a, b) => b[1] - a[1])) {
-      const row = el('div', 'row');
+      const row = el('div', 'row clickable') as HTMLElement;
+      row.title = `查看「${name}」的全部词`;
       const bar = el('div', 'bar');
       const fill = el('i'); fill.style.width = `${(n / max) * 100}%`;
       bar.append(fill);
       row.append(el('span', 'name', escapeHtml(name)), bar, el('span', 'val', String(n)));
+      row.addEventListener('click', () => openDomain(name));
       dist.append(row);
     }
     dp.append(dist);
@@ -194,6 +222,7 @@ function rightRail(): HTMLElement {
   rail.append(dp);
 
   rail.append(expandPanel());
+  rail.append(docPanel());
   rail.append(audioPanel());
 
   // examples panel
@@ -334,8 +363,264 @@ function asrResultView(r: JsonMap): HTMLElement {
   return box;
 }
 
+function docPanel(): HTMLElement {
+  const p = el('div', 'panel');
+  const head = el('h3');
+  head.append(document.createTextNode('文档挖词'));
+  if (state.proposalRunning) head.append(el('span', 'count', '分析中…'));
+  p.append(head);
+  p.append(el('div', 'muted-note', '上传 txt / PDF，自动抽取候选领域词并判别，结果进入复核界面由你决定要不要入库。'));
+  const inp = el('input', 'file-input') as HTMLInputElement;
+  inp.type = 'file';
+  inp.accept = '.txt,.md,.pdf';
+  inp.disabled = state.proposalRunning;
+  inp.addEventListener('change', () => { const f = inp.files?.[0]; if (f) doUpload(f); });
+  p.append(inp);
+  if (state.proposal && state.view !== 'review') {
+    const b = el('button', 'secondary full-width', `查看上次复核（通过 ${state.proposal.n_accept ?? 0}）`) as HTMLButtonElement;
+    b.addEventListener('click', () => { state.view = 'review'; render(); });
+    p.append(b);
+  }
+  return p;
+}
+
+// ---- domain detail screen ----
+function domainScreen(): HTMLElement {
+  const wrap = el('div', 'screen');
+  const card = el('div', 'screen-card');
+  const hd = el('div', 'screen-head');
+  const back = el('button', 'secondary', '← 返回') as HTMLButtonElement;
+  back.addEventListener('click', backToChat);
+  const title = el('div', 'screen-title');
+  title.append(el('h2', undefined, escapeHtml(state.domainData?.domain || '领域词库')));
+  if (state.domainData?.ok) title.append(el('span', 'count-pill', `${state.domainData.total} 词`));
+  const search = el('input', 'search-input') as HTMLInputElement;
+  search.type = 'text';
+  search.placeholder = '搜索词 / 拼音 / 易混词';
+  search.value = domainSearch;
+  search.addEventListener('input', () => { domainSearch = search.value; renderDomainList(); });
+  hd.append(back, title, el('div', 'spacer'), search);
+  card.append(hd);
+  const body = el('div', 'screen-body');
+  const grid = el('div', 'term-grid');
+  grid.id = 'domain-grid';
+  body.append(grid);
+  card.append(body);
+  wrap.append(card);
+  setTimeout(renderDomainList, 0);
+  return wrap;
+}
+
+function renderDomainList() {
+  const grid = document.getElementById('domain-grid');
+  if (!grid) return;
+  grid.innerHTML = '';
+  if (state.domainLoading) { grid.append(el('div', 'muted-note', '加载中…')); return; }
+  if (!state.domainData?.ok) { grid.append(el('div', 'sys-error', state.domainData?.error || '加载失败')); return; }
+  const q = domainSearch.trim().toLowerCase();
+  const rows = ((state.domainData.terms || []) as JsonMap[]).filter((t) =>
+    !q || `${t.term} ${t.pinyin} ${(t.confusable_terms || []).join(' ')}`.toLowerCase().includes(q));
+  const count = el('div', 'grid-count', `${rows.length} 个词`);
+  grid.append(count);
+  const inner = el('div', 'term-cards');
+  if (!rows.length) inner.append(el('div', 'muted-note', '无匹配'));
+  else for (const t of rows) inner.append(termCard(t));
+  grid.append(inner);
+}
+
+function termCard(t: JsonMap): HTMLElement {
+  const c = el('div', 'term-card');
+  const top = el('div', 'term-top');
+  top.append(el('span', 'term-name', escapeHtml(t.term)));
+  if (t.priority) top.append(el('span', `pill ${t.priority === 'high' ? 'pill-hi' : ''}`, t.priority));
+  c.append(top);
+  if (t.pinyin) c.append(el('div', 'term-py', escapeHtml(t.pinyin)));
+  const cf = (t.confusable_terms || []) as string[];
+  if (cf.length) {
+    const w = el('div', 'term-cf');
+    cf.slice(0, 6).forEach((x) => w.append(el('span', 'cf', escapeHtml(x))));
+    c.append(w);
+  }
+  return c;
+}
+
+// ---- document review screen ----
+function reviewScreen(): HTMLElement {
+  const wrap = el('div', 'screen');
+  const card = el('div', 'screen-card');
+  const hd = el('div', 'screen-head');
+  const back = el('button', 'secondary', '← 返回') as HTMLButtonElement;
+  back.addEventListener('click', backToChat);
+  const title = el('div', 'screen-title');
+  title.append(el('h2', undefined, '文档挖词复核'));
+  const p = state.proposal;
+  if (p?.ok) title.append(el('span', 'count-pill', `${p.filename || ''} · 通过 ${p.n_accept ?? 0} / 拒绝 ${p.n_reject ?? 0} / 已有 ${p.n_dup ?? 0}`));
+  hd.append(back, title, el('div', 'spacer'));
+  card.append(hd);
+
+  const body = el('div', 'screen-body');
+  if (state.proposalRunning) {
+    body.append(el('div', 'muted-note', '正在抽词 + 判别（DeepSeek 并发），请稍候…'));
+  } else if (!p?.ok) {
+    body.append(el('div', 'sys-error', p?.error || '无结果，请先上传文档'));
+  } else {
+    body.append(reviewControls());
+    const list = el('div', 'review-list');
+    for (const m of state.manual) list.append(manualRow(m));
+    for (const c of (p.candidates || []) as JsonMap[]) list.append(reviewRow(c));
+    body.append(list);
+  }
+  card.append(body);
+  wrap.append(card);
+  return wrap;
+}
+
+function reviewControls(): HTMLElement {
+  const box = el('div', 'review-controls');
+  const left = el('div', 'rc-left');
+  const mt = el('input', 'mini-input') as HTMLInputElement;
+  mt.type = 'text'; mt.placeholder = '手动补一个词'; mt.value = manualTerm;
+  mt.addEventListener('input', () => { manualTerm = mt.value; });
+  const sel = el('select', 'dom-select') as HTMLSelectElement;
+  for (const d of DOMAINS) {
+    const o = el('option', undefined, d) as HTMLOptionElement;
+    o.value = d; if (d === manualDomain) o.selected = true;
+    sel.append(o);
+  }
+  sel.addEventListener('change', () => { manualDomain = sel.value; });
+  const addb = el('button', 'secondary', '加入') as HTMLButtonElement;
+  addb.addEventListener('click', addManual);
+  left.append(mt, sel, addb);
+
+  const n = selectedItems().length;
+  const commit = el('button', undefined, `确认入库 ${n} 个`) as HTMLButtonElement;
+  commit.disabled = n === 0;
+  commit.addEventListener('click', doCommit);
+
+  box.append(left, commit);
+  if (state.commitResult) {
+    box.append(el('div', 'res-head', `已入库 ${state.commitResult.n_added} 个 · 跳过 ${state.commitResult.n_skipped} · 词库 ${state.commitResult.dict_size}`));
+  }
+  return box;
+}
+
+function reviewRow(c: JsonMap): HTMLElement {
+  const r = el('div', 'review-row');
+  const disabled = c.status === 'duplicate' || c.status === 'error';
+  const cb = el('input') as HTMLInputElement;
+  cb.type = 'checkbox';
+  cb.checked = state.selection.has(c.term);
+  cb.disabled = disabled;
+  cb.addEventListener('change', () => {
+    if (cb.checked) state.selection.add(c.term); else state.selection.delete(c.term);
+    render();
+  });
+  r.append(cb);
+  const main = el('div', 'rr-main');
+  const top = el('div', 'rr-top');
+  top.append(el('span', 'rr-term', escapeHtml(c.term)));
+  top.append(el('span', `st st-${c.status}`, statusLabel(c.status)));
+  if (c.domain) top.append(el('span', 'rr-dom', escapeHtml(c.domain)));
+  if (c.final_score != null) top.append(el('span', 'rr-score', `final ${c.final_score}`));
+  else if (c.confusability != null) top.append(el('span', 'rr-score', `confus ${c.confusability}`));
+  main.append(top);
+  if (c.reason) main.append(el('div', 'rr-reason', escapeHtml(c.reason)));
+  const cf = (c.confusable_terms || []) as string[];
+  if (cf.length) {
+    const w = el('div', 'term-cf');
+    cf.slice(0, 6).forEach((x) => w.append(el('span', 'cf', escapeHtml(x))));
+    main.append(w);
+  }
+  r.append(main);
+  return r;
+}
+
+function manualRow(m: JsonMap): HTMLElement {
+  const r = el('div', 'review-row manual');
+  const cb = el('input') as HTMLInputElement;
+  cb.type = 'checkbox'; cb.checked = true; cb.disabled = true;
+  r.append(cb);
+  const main = el('div', 'rr-main');
+  const top = el('div', 'rr-top');
+  top.append(el('span', 'rr-term', escapeHtml(m.term)));
+  top.append(el('span', 'st st-manual', '手动'));
+  top.append(el('span', 'rr-dom', escapeHtml(m.domain)));
+  const rm = el('button', 'ghost-x', '✕') as HTMLButtonElement;
+  rm.addEventListener('click', () => { state.manual = state.manual.filter((x) => x.term !== m.term); render(); });
+  top.append(rm);
+  main.append(top);
+  r.append(main);
+  return r;
+}
+
+function statusLabel(s: string): string {
+  return ({ accept: '判别通过', reject: '判别拒绝', duplicate: '词库已有', error: '出错', manual: '手动' } as Record<string, string>)[s] || s;
+}
+
+function selectedItems(): JsonMap[] {
+  const items: JsonMap[] = [];
+  for (const c of (state.proposal?.candidates || []) as JsonMap[]) {
+    if (c.status === 'duplicate' || c.status === 'error') continue;
+    if (state.selection.has(c.term)) {
+      items.push({
+        term: c.term, domain: c.domain, subdomain: c.subdomain,
+        confusable_terms: c.confusable_terms, confusability: c.confusability,
+        final_score: c.final_score, source: 'doc_review',
+      });
+    }
+  }
+  items.push(...state.manual);
+  return items;
+}
+
 // ---- actions ----
 let pendingText = '';
+
+async function openDomain(name: string) {
+  state.view = 'domain'; state.domainData = null; state.domainLoading = true; domainSearch = '';
+  render();
+  try {
+    state.domainData = await fetchJson(`/api/dictionary/terms?domain=${encodeURIComponent(name)}&limit=2000`);
+  } catch (e: any) {
+    state.domainData = { ok: false, error: String(e?.message || e) };
+  }
+  state.domainLoading = false; render();
+}
+
+function backToChat() { state.view = 'chat'; render(); }
+
+async function doUpload(file: File) {
+  state.proposalRunning = true; state.view = 'review'; state.commitResult = null; render();
+  const fd = new FormData();
+  fd.append('file', file);
+  try {
+    await postForm('/api/dictionary/extract', fd);
+  } catch (e: any) {
+    state.proposalRunning = false; render(); alert(String(e?.message || e));
+  }
+}
+
+function addManual() {
+  const t = manualTerm.trim();
+  if (!t) return;
+  if (!state.manual.some((m) => m.term === t)) state.manual.push({ term: t, domain: manualDomain, source: 'manual_review' });
+  manualTerm = ''; render();
+}
+
+async function doCommit() {
+  const items = selectedItems();
+  if (!items.length) return;
+  try {
+    const r = await postJson('/api/dictionary/commit', { items });
+    state.commitResult = r.result;
+    state.manual = [];
+    state.selection = new Set();
+    if (r.bootstrap?.dictionaryStats) state.dict = r.bootstrap.dictionaryStats;
+    render();
+  } catch (e: any) {
+    alert(String(e?.message || e));
+  }
+}
 
 async function doTranscribe() {
   const audio = audioPath.trim();
@@ -412,6 +697,8 @@ async function bootstrap() {
     state.dictRunning = !!b.runtime?.dictionaryRunning;
     state.dictResult = b.dictionaryResult || null;
     state.asr = b.asrStatus || null;
+    state.proposal = b.proposal || null;
+    state.proposalRunning = !!b.runtime?.proposalRunning;
   } catch (e) {
     state.dict = { ok: false, error: '后端未连接' };
   }
@@ -438,6 +725,16 @@ function connectSSE() {
       if (msg.type === 'live') { state.running = !!msg.data?.running; void refresh(); return; }
       if (msg.type === 'dictionary') { state.dictRunning = !!msg.data?.running; render(); return; }
       if (msg.type === 'dictionary_result') { state.dictResult = msg.data?.result || state.dictResult; state.dictRunning = false; void refresh(); return; }
+      if (msg.type === 'proposal') { state.proposalRunning = !!msg.data?.running; render(); return; }
+      if (msg.type === 'proposal_ready') {
+        const p = msg.data?.proposal;
+        state.proposal = p || state.proposal;
+        state.proposalRunning = false;
+        state.selection = new Set(((p?.candidates || []) as JsonMap[]).filter((c) => c.status === 'accept').map((c) => c.term));
+        state.view = 'review';
+        render();
+        return;
+      }
       if (msg.type === 'part' || msg.type === 'error') { void refresh(); return; }
     } catch {}
   };
