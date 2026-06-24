@@ -465,9 +465,11 @@ function reviewScreen(): HTMLElement {
     body.append(el('div', 'sys-error', p?.error || '无结果，请先上传文档'));
   } else {
     body.append(reviewControls());
+    const cands = (p.candidates || []) as JsonMap[];
+    if (!cands.length && !state.manual.length) body.append(emptyReviewNote(p));
     const list = el('div', 'review-list');
     for (const m of state.manual) list.append(manualRow(m));
-    for (const c of (p.candidates || []) as JsonMap[]) list.append(reviewRow(c));
+    for (const c of cands) list.append(reviewRow(c));
     body.append(list);
   }
   card.append(body);
@@ -551,6 +553,17 @@ function manualRow(m: JsonMap): HTMLElement {
   main.append(top);
   r.append(main);
   return r;
+}
+
+function emptyReviewNote(p: JsonMap): HTMLElement {
+  const box = el('div', 'empty-review');
+  box.append(el('div', 'er-title', '没有可复核的候选词'));
+  const chars = p.text_chars || 0;
+  const msg = chars === 0
+    ? '未从文件中读到文字。如果是扫描型 PDF / 纯图片 PDF，请把页面导出为图片（jpg·png）再上传，走 OCR 识别。'
+    : `已读取约 ${chars} 字，但没抽到属于本系统这 10 个行业领域的候选词——文档内容可能不在覆盖范围内（仅面向：制造行业、公共事业与政府机构、房产、金融行业、能源、路建、建筑、建材、资源与重工业、商贸与零售行业）。若你确认其中有该入库的词，可用上方「手动补一个词」直接添加。`;
+  box.append(el('div', 'er-msg', msg));
+  return box;
 }
 
 function statusLabel(s: string): string {
