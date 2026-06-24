@@ -1,0 +1,28 @@
+[project]
+name = "asr-agent"
+version = "0.1.0"
+description = "Language-model ASR domain-term agent built on Claude Code SDK (forked from the RecursiveTime harness)."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "claude-agent-sdk>=0.2.108",
+  "fastapi>=0.116.0",
+  "uvicorn[standard]>=0.35.0",
+  "pydantic>=2.10.0",
+  "pypinyin>=0.51.0",
+  "python-dotenv>=1.0.0",
+]
+
+[project.scripts]
+asr-agent = "asr_agent.cli:main"
+asr-agent-server = "asr_agent.server:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.uv]
+package = true
+
+[tool.hatch.build.targets.wheel]
+packages = ["backend/asr_agent"]

@@ -1,0 +1,13 @@
+{
+  "authMode": "sdk-default",
+  "model": "",
+  "_comment": "默认 sdk-default：用本机 claude 登录态驱动 agent 主循环（与 RecursiveTime 一致）。要手动指定 API，把 authMode 改为 manual 并填下面字段：",
+  "_manual_example": {
+    "authMode": "manual",
+    "protocol": "anthropic",
+    "model": "qwen3.6-plus",
+    "baseUrl": "https://dashscope.aliyuncs.com/api/v2/apps/anthropic",
+    "apiKey": "YOUR_API_KEY",
+    "contextWindow": "200k"
+  }
+}
