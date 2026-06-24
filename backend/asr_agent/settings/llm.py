@@ -61,6 +61,32 @@ def build_sdk_invocation_config(cfg: LlmConfig) -> SdkInvocationConfig:
     protocol = infer_manual_protocol(cfg)
     sdk_base_url = normalize_sdk_base_url(cfg.baseUrl, protocol)
     env = dict(os.environ)
+    # When a host Claude Code / Claude Desktop OAuth session is present (e.g. running
+    # nested inside the desktop app), the spawned `claude` CLI prefers that OAuth token
+    # over our ANTHROPIC_API_KEY and sends it to the configured base_url — which a
+    # third-party gateway (DeepSeek/DashScope) rejects as an invalid key. In manual
+    # mode we strip those host-OAuth signals so the CLI falls back to our key.
+    for var in (
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "CLAUDE_CODE_OAUTH_SCOPES",
+        "CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH",
+        "CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH",
+        "CLAUDE_CODE_ENTRYPOINT",
+        "CLAUDE_CODE_CHILD_SESSION",
+        "CLAUDE_CODE_SESSION_ID",
+        "CLAUDE_CODE_EXECPATH",
+    ):
+        env.pop(var, None)
+    # Point the CLI at an isolated config dir so it does NOT pick up an existing
+    # logged-in OAuth session (macOS keychain "Claude Code-credentials" tied to the
+    # default ~/.claude) and prefer it over our API key. Harmless where no such
+    # login exists (e.g. ModelArts). Override with ASR_AGENT_CLAUDE_CONFIG_DIR.
+    config_dir = os.getenv("ASR_AGENT_CLAUDE_CONFIG_DIR") or str(Path.home() / ".asr_agent" / "claude-config")
+    try:
+        Path(config_dir).mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    env["CLAUDE_CONFIG_DIR"] = config_dir
     if protocol == "anthropic":
         env["ANTHROPIC_AUTH_TOKEN"] = cfg.apiKey.strip()
         env["ANTHROPIC_API_KEY"] = cfg.apiKey.strip()
