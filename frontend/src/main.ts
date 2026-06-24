@@ -369,10 +369,10 @@ function docPanel(): HTMLElement {
   head.append(document.createTextNode('文档挖词'));
   if (state.proposalRunning) head.append(el('span', 'count', '分析中…'));
   p.append(head);
-  p.append(el('div', 'muted-note', '上传 txt / PDF，自动抽取候选领域词并判别，结果进入复核界面由你决定要不要入库。'));
+  p.append(el('div', 'muted-note', '上传 txt / PDF / Word(.docx) / 图片(jpg·png…，自动 OCR)，抽取候选领域词并判别，结果进入复核界面由你决定要不要入库。'));
   const inp = el('input', 'file-input') as HTMLInputElement;
   inp.type = 'file';
-  inp.accept = '.txt,.md,.pdf';
+  inp.accept = '.txt,.md,.csv,.pdf,.docx,.png,.jpg,.jpeg,.bmp,.webp,.tif,.tiff';
   inp.disabled = state.proposalRunning;
   inp.addEventListener('change', () => { const f = inp.files?.[0]; if (f) doUpload(f); });
   p.append(inp);

@@ -122,25 +122,88 @@ def list_domain_terms(domain: str, q: str = "", limit: int = 1000, offset: int =
 # ---------------------------------------------------------------------------
 # Document mining: extract -> review (concurrent judge, no writes) -> commit
 # ---------------------------------------------------------------------------
-def extract_text_from_upload(filename: str, content: bytes) -> str:
-    """Plain text from a .txt / .md / .pdf upload."""
-    name = (filename or "").lower()
-    if name.endswith(".pdf"):
-        try:
-            import io
+IMAGE_EXTS = {"png", "jpg", "jpeg", "bmp", "webp", "tif", "tiff", "gif"}
+TEXT_EXTS = {"txt", "md", "markdown", "csv", "tsv", "log", "json", "rtf", ""}
+_OCR_ENGINE: Any = None
 
-            from pypdf import PdfReader  # noqa: WPS433
-        except Exception as exc:
-            raise RuntimeError(f"未安装 pypdf，无法解析 PDF：{exc}") from exc
+
+def extract_text_from_upload(filename: str, content: bytes) -> str:
+    """Plain text from an uploaded document.
+
+    Supported: .txt/.md/.csv… (decode), .pdf (pypdf), .docx (python-docx),
+    images .png/.jpg/… (OCR via RapidOCR). .doc returns a clear error.
+    """
+    name = (filename or "").lower()
+    ext = name.rsplit(".", 1)[-1] if "." in name else ""
+
+    if ext == "pdf":
+        import io
+
+        from pypdf import PdfReader  # noqa: WPS433
+
         reader = PdfReader(io.BytesIO(content))
-        return "\n".join((page.extract_text() or "") for page in reader.pages)
-    # txt / md / anything else: best-effort decode
+        text = "\n".join((page.extract_text() or "") for page in reader.pages)
+        if not text.strip():
+            raise RuntimeError("PDF 没抽到文字（可能是扫描件/图片型 PDF）。可把页面导出成图片再上传走 OCR。")
+        return text
+
+    if ext == "docx":
+        return _extract_docx(content)
+
+    if ext == "doc":
+        raise RuntimeError("暂不支持旧版 .doc，请另存为 .docx 再上传。")
+
+    if ext in IMAGE_EXTS:
+        return _ocr_image(content)
+
+    # text-like fallback (also covers unknown extensions)
     for enc in ("utf-8", "gb18030", "latin-1"):
         try:
             return content.decode(enc)
         except UnicodeDecodeError:
             continue
     return content.decode("utf-8", "ignore")
+
+
+def _extract_docx(content: bytes) -> str:
+    import io
+
+    from docx import Document  # noqa: WPS433
+
+    doc = Document(io.BytesIO(content))
+    parts = [p.text for p in doc.paragraphs if p.text and p.text.strip()]
+    for table in doc.tables:
+        for row in table.rows:
+            cells = [c.text.strip() for c in row.cells if c.text and c.text.strip()]
+            if cells:
+                parts.append(" ".join(cells))
+    return "\n".join(parts)
+
+
+def _ocr_engine():
+    global _OCR_ENGINE
+    if _OCR_ENGINE is None:
+        from rapidocr_onnxruntime import RapidOCR  # noqa: WPS433
+
+        _OCR_ENGINE = RapidOCR()
+    return _OCR_ENGINE
+
+
+def _ocr_image(content: bytes) -> str:
+    try:
+        import cv2  # noqa: WPS433
+        import numpy as np  # noqa: WPS433
+
+        engine = _ocr_engine()
+    except Exception as exc:
+        raise RuntimeError(f"未安装 OCR 依赖(rapidocr-onnxruntime)：{exc}") from exc
+    arr = cv2.imdecode(np.frombuffer(content, np.uint8), cv2.IMREAD_COLOR)
+    if arr is None:
+        raise RuntimeError("无法解码图片，请确认是有效的 jpg/png 等格式。")
+    result, _ = engine(arr)
+    if not result:
+        return ""
+    return "\n".join(line[1] for line in result)
 
 
 _EXTRACT_SYSTEM = (
