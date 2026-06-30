@@ -294,3 +294,7 @@ input.file-input::file-selector-button:hover { border-color: var(--accent); back
 .term-card.selectable input[type=checkbox] {
   width: 15px; height: 15px; accent-color: var(--accent); flex: 0 0 auto;
 }
+
+/* ---- judge domain display in text correct panel ---- */
+.tc-dom { font-size: 11px; color: var(--accent-dark); background: var(--accent-soft); padding: 1px 7px; border-radius: 6px; }
+.tc-reject-info { font-size: 11px; color: var(--subtle); }

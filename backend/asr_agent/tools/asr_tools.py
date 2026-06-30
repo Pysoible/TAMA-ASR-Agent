@@ -440,6 +440,147 @@ def review_candidates(terms: list[str], concurrency: int = 6, open_domain: bool 
             "n_reject": n_reject, "n_dup": n_dup, "n_new_domain": n_new, "candidates": results}
 
 
+def judge_terms_preview(terms_list: list[dict[str, Any]]) -> dict[str, Any]:
+    """Preview domain judgment for terms without committing."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    try:
+        _ensure_importable()
+        from domain_terms import dictionary
+        dic = dictionary.Dictionary()
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+    uniq_terms: list[dict[str, Any]] = []
+    seen = set()
+    for item in terms_list or []:
+        term = (item.get("term") or "").strip()
+        if not term or term in seen:
+            continue
+        seen.add(term)
+        uniq_terms.append({"term": term, "original": (item.get("original") or "").strip()})
+
+    if not uniq_terms:
+        return {"ok": False, "error": "没有有效的术语"}
+
+    with ThreadPoolExecutor(max_workers=min(6, len(uniq_terms))) as pool:
+        judged = list(pool.map(lambda u: {**u, **({"judge": _judge_open(u["term"])} if _judge_open else {})}, uniq_terms))
+        # Actually _judge_open always available; fix lambda
+        judged = list(pool.map(lambda u: {**u, "judge": _judge_open(u["term"])}, uniq_terms))
+
+    results: list[dict[str, Any]] = []
+    for item in judged:
+        j = item["judge"]
+        is_dup, dup_why = dic.is_duplicate(item["term"])
+        status = j.get("status", "error")
+        if is_dup:
+            status = "duplicate"
+            j["reason"] = f"词库已有: {dup_why}"
+        results.append({
+            "term": item["term"],
+            "original": item["original"],
+            "domain": j.get("domain") if status == "accept" else None,
+            "status": status,
+            "domain_fit": j.get("domain_fit"),
+            "confusability": j.get("confusability"),
+            "final_score": j.get("final_score"),
+            "confusable_terms": j.get("confusable_terms", []),
+            "reason": j.get("reason", ""),
+        })
+
+    n_accept = sum(1 for r in results if r["status"] == "accept")
+    return {"ok": True, "n_total": len(results), "n_accept": n_accept, "results": results}
+
+
+def judge_and_commit_terms(terms_list: list[dict[str, Any]]) -> dict[str, Any]:
+    """Judge and commit terms from text correction: domain classification + confusability.
+
+    Each item should have ``term`` and ``original`` (the mistaken form).
+    Runs the open-domain judge pipeline first, then commits only terms that pass
+    the ASR-confusability bar.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    try:
+        _ensure_importable()
+        from domain_terms import config, dictionary
+    except Exception as exc:
+        return {"ok": False, "error": f"无法加载 domain_terms: {exc}"}
+
+    # Extract unique terms
+    uniq_terms: list[dict[str, Any]] = []
+    seen = set()
+    for item in terms_list or []:
+        term = (item.get("term") or "").strip()
+        if not term or term in seen:
+            continue
+        seen.add(term)
+        uniq_terms.append({"term": term, "original": (item.get("original") or "").strip()})
+
+    if not uniq_terms:
+        return {"ok": False, "error": "没有有效的术语"}
+
+    # Step 1: Judge each term with open-domain LLM pipeline
+    judged: list[dict[str, Any]] = []
+    with ThreadPoolExecutor(max_workers=min(6, len(uniq_terms))) as pool:
+        judged = list(pool.map(lambda u: {**u, **_judge_open(u["term"])}, uniq_terms))
+
+    # Step 2: Commit only terms that pass
+    dic = dictionary.Dictionary()
+    added, skipped = [], []
+
+    for item in judged:
+        term = item["term"]
+        status = item.get("status", "")
+        domain = item.get("domain", "")
+        reason = item.get("reason", "")
+        is_dup, dup_why = dic.is_duplicate(term)
+
+        if is_dup:
+            skipped.append({"term": term, "reason": f"词库已有: {dup_why}", "status": "duplicate"})
+            continue
+
+        if status != "accept":
+            skipped.append({"term": term, "reason": reason or "判别未通过", "status": status})
+            continue
+
+        if not domain:
+            skipped.append({"term": term, "reason": "领域判别失败", "status": "reject"})
+            continue
+
+        entry = dictionary.make_entry(
+            term=term,
+            domain=domain,
+            subdomain=item.get("subdomain") or "",
+            confusable_terms=list(set(filter(None, (item.get("confusable_terms") or []) + [item.get("original")]))),
+            confusability=float(item.get("confusability") or 0.7),
+            final_score=float(item.get("final_score") or 0.7),
+            source="text_correct",
+            rationale=f"文本纠错导入: {item.get('original', '')} → {term}",
+        )
+        entry["review_status"] = "user_approved"
+        dic.add(entry)
+        added.append({
+            "term": term,
+            "domain": domain,
+            "final_score": entry["auto_meta"]["final_score"],
+            "confusable_terms": entry.get("confusable_terms", []),
+        })
+
+    if added:
+        dic.save()
+
+    return {
+        "ok": True,
+        "n_total": len(judged),
+        "n_added": len(added),
+        "n_skipped": len(skipped),
+        "dict_size": len(dic.terms),
+        "added": added,
+        "skipped": skipped,
+    }
+
+
 def commit_terms(items: list[dict[str, Any]]) -> dict[str, Any]:
     """Add user-approved terms to the dictionary. Honors user overrides:
     accepted-by-judge terms and force-added (judge-rejected/manual) terms alike.
@@ -714,9 +855,55 @@ def correct_text_with_diff(text: str, domain: str | None = None, top_k: int = 30
             segments.append({"kind": "replace", "original": old, "corrected": new,
                              "term": new_matched or old_matched or new})
 
+    # Merge adjacent single-char replaces with surrounding equal Chinese chars
+    # so that "包→报" + "验" becomes "包验→报验" (word-level correction)
+    segments = _merge_adjacent_chinese(segments)
+
     result["diff"] = segments
     result["original_text"] = original
+
+    # Compute applied_terms from ALL diff corrections, not just dict-matched
+    corrected_terms: list[str] = []
+    dict_matched_terms: list[str] = []
+    for s in segments:
+        if s["kind"] == "replace":
+            corrected_terms.append(s["corrected"])
+            if s.get("term"):
+                dict_matched_terms.append(s["term"])
+        elif s["kind"] == "insert":
+            corrected_terms.append(s["corrected"])
+            if s.get("term"):
+                dict_matched_terms.append(s["term"])
+
+    result["applied_terms"] = corrected_terms
+    result["dict_matched_terms"] = dict_matched_terms
     return result
+
+
+def _merge_adjacent_chinese(segments: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Merge exactly one adjacent shared Chinese char from the following equal
+    segment into each replace segment, so "包→报" + "验" becomes "包验→报验".
+
+    Only absorbs 1 character, only from after the replace, only when the char
+    is Chinese and identical on both original and corrected sides. This avoids
+    swallowing unrelated adjacent words like absorbing "材" from "材料".
+    """
+    result: list[dict[str, Any]] = []
+    for i, seg in enumerate(segments):
+        if seg["kind"] == "replace" and i + 1 < len(segments) and segments[i + 1]["kind"] == "equal":
+            nxt = segments[i + 1]
+            if nxt["original"]:
+                first_orig = nxt["original"][0]
+                first_corr = nxt["corrected"][0]
+                if '\u4e00' <= first_orig <= '\u9fff' and first_orig == first_corr:
+                    seg = dict(seg)
+                    seg["original"] = seg["original"] + first_orig
+                    seg["corrected"] = seg["corrected"] + first_corr
+                    nxt["original"] = nxt["original"][1:]
+                    nxt["corrected"] = nxt["corrected"][1:]
+        result.append(seg)
+
+    return [s for s in result if s["kind"] != "equal" or s["original"]]
 
 
 def _best_match_term(text: str, terms: set[str]) -> str | None:
@@ -760,23 +947,25 @@ def _infer_domain(retriever, text: str, k: int) -> tuple[str | None, list[str]]:
 
 
 _CORRECT_SYSTEM = (
-    "你是一个语音识别后处理纠错器。输入是一段 ASR 初步转写，可能含同音/近音错字。"
-    "只做必要的术语级纠错，绝不改写语义、语气或正常用词。只输出修正后的文本，不要任何解释。"
+    "你是一个中文语音识别(ASR)后处理纠错器。输入是一段 ASR 初步转写，里面可能存在同音/近音导致的错别字，"
+    "也可能是常见的输入法选词错误或形近字错误。你的任务是识别并修正所有明显的错误，输出修正后的完整文本。\n"
+    "规则：\n"
+    "1. 修正所有明显的同音/近音错字（如 包验→报验、顿构鸡→吨构机）。\n"
+    "2. 可以借助你对该领域专业术语的理解做修正，即使该术语未出现在参考表中。\n"
+    "3. 绝不改变原文语义、语气、标点和正常用词。拿不准的地方保持原样。\n"
+    "4. 只输出修正后的完整文本，不要加任何解释、标记或注释。"
 )
 
 
 def _build_correct_prompt(text: str, terms: list[str], domain: str | None = None) -> str:
     term_str = "、".join(terms)
     domain_line = f"该段大致属于「{domain}」领域。\n" if domain else ""
+    term_block = f"参考领域术语（优先考虑这些词的纠正，但不需要局限于它们）：{term_str}。\n" if terms else ""
     return (
         "下面是一段语音识别的初步转写结果，其中可能有同音/近音导致的错字。\n"
         f"{domain_line}"
-        f"这是一份**仅供参考**的候选专业术语表（可能含与本段无关的干扰词）：{term_str}。\n"
-        "纠错规则：\n"
-        "1. 仅当初步转写中某处发音与表中某术语**高度吻合**、且明显是该术语被识别错时，才替换为该术语的正确写法。\n"
-        "2. 发音不吻合的，一律保持初步转写原样，**绝对不要**因为某个词在表里就硬塞进去。\n"
-        "3. 表里没有涉及的内容原样保留。\n"
-        "只输出修正后的完整文本，不要添加任何说明。\n\n"
+        f"{term_block}"
+        "请修正所有明显错字，只输出修正后的完整文本，不要任何说明。\n\n"
         f"初步转写：{text}"
     )
 

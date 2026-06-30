@@ -72,6 +72,12 @@ const EXAMPLES = [
 const app = document.getElementById('app')!;
 
 function render() {
+  // Preserve scroll positions across DOM rebuild
+  const rightRail = document.querySelector<HTMLElement>('.right-rail');
+  const rightScroll = rightRail?.scrollTop ?? 0;
+  const chatStream = document.querySelector<HTMLElement>('.chat-stream');
+  const chatWasAtBottom = chatStream ? chatStream.scrollTop + chatStream.clientHeight >= chatStream.scrollHeight - 10 : false;
+
   app.innerHTML = '';
   app.append(topbar());
   if (state.view === 'domain') {
@@ -81,8 +87,14 @@ function render() {
   } else {
     app.append(layout());
     const stream = document.querySelector<HTMLElement>('.chat-stream');
-    if (stream) stream.scrollTop = stream.scrollHeight;
+    if (stream) {
+      if (chatWasAtBottom) stream.scrollTop = stream.scrollHeight;
+    }
   }
+
+  // Restore right-rail scroll position
+  const rail = document.querySelector<HTMLElement>('.right-rail');
+  if (rail) rail.scrollTop = rightScroll;
 }
 
 function el(tag: string, cls?: string, html?: string): HTMLElement {
@@ -689,16 +701,30 @@ function textCorrectPanel(): HTMLElement {
   const head = el('h3');
   head.append(document.createTextNode('文本自动纠错'));
   if (state.textCorrectRunning) head.append(el('span', 'count', '纠错中…'));
-  if (state.textCorrect?.ok) head.append(el('span', 'count', `${state.textCorrect.diff?.length || 0} 处变化`));
+  if (state.textCorrect?.ok) {
+    const diffs = (state.textCorrect.diff || []) as JsonMap[];
+    const nChanges = diffs.filter((s: JsonMap) => s.kind === 'replace' || s.kind === 'insert').length;
+    head.append(el('span', 'count', nChanges > 0 ? `纠正 ${nChanges} 处` : '无变化'));
+  }
   p.append(head);
   p.append(el('div', 'muted-note', '粘贴或上传 .txt 文本，自动识别纠错并替换，确认后可将新术语导入领域词库。'));
 
   // input area
+  // Button created first so the textarea handler can toggle it directly
+  const row = el('div', 'form-row');
+  const btn = el('button', undefined, state.textCorrectRunning ? '纠错中…' : '开始纠错') as HTMLButtonElement;
+  btn.disabled = state.textCorrectRunning || !state.textCorrectInput.trim();
+  btn.addEventListener('click', () => doTextCorrect());
+  row.append(btn);
+
   const ta = el('textarea', 'mini') as HTMLTextAreaElement;
   ta.placeholder = '在此粘贴待纠错文本…';
   ta.value = state.textCorrectInput;
   ta.disabled = state.textCorrectRunning;
-  ta.addEventListener('input', () => { state.textCorrectInput = ta.value; });
+  ta.addEventListener('input', () => {
+    state.textCorrectInput = ta.value;
+    btn.disabled = state.textCorrectRunning || !ta.value.trim();
+  });
   p.append(ta);
 
   // file upload
@@ -718,11 +744,6 @@ function textCorrectPanel(): HTMLElement {
   });
   p.append(fileInp);
 
-  const row = el('div', 'form-row');
-  const btn = el('button', undefined, state.textCorrectRunning ? '纠错中…' : '开始纠错') as HTMLButtonElement;
-  btn.disabled = state.textCorrectRunning || !state.textCorrectInput.trim();
-  btn.addEventListener('click', () => doTextCorrect());
-  row.append(btn);
   p.append(row);
 
   // diff result
@@ -738,8 +759,12 @@ function textCorrectPanel(): HTMLElement {
 function textCorrectDiffView(r: JsonMap): HTMLElement {
   const box = el('div', 'dict-result');
   const dom = r.domain ? ` · ${escapeHtml(r.domain)}` : r.inferred_domain ? ` · 推断领域: ${escapeHtml(r.inferred_domain)}` : '';
-  const appliedCount = (r.applied_terms || []).length;
-  box.append(el('div', 'res-head', `纠错完成${dom} · 替换 ${appliedCount} 处`));
+  const correctionCount = (r.applied_terms || []).length;
+  const dictCount = (r.dict_matched_terms || []).length;
+  const headStr = dictCount > 0
+    ? `纠错完成${dom} · 纠正 ${correctionCount} 处 (${dictCount} 处匹配词库)`
+    : `纠错完成${dom} · 纠正 ${correctionCount} 处`;
+  box.append(el('div', 'res-head', headStr));
 
   // inline diff rendering
   const diffBox = el('div', 'tc-diff');
@@ -812,8 +837,10 @@ function textCorrectDiffView(r: JsonMap): HTMLElement {
     const commitBtn = el('button', 'secondary full-width', '将选中术语导入词库') as HTMLButtonElement;
     commitBtn.addEventListener('click', () => {
       const checked: JsonMap[] = [];
-      const cbs = commitBox.querySelectorAll<HTMLInputElement>('input[type=checkbox]:not(:first-child)');
+      const cbs = commitBox.querySelectorAll<HTMLInputElement>('.tc-commit-row input[type=checkbox]');
+      console.log('commit click: found', cbs.length, 'checkboxes, termsToCommit:', termsToCommit.length);
       cbs.forEach((cb, i) => { if (cb.checked && i < termsToCommit.length) checked.push(termsToCommit[i]); });
+      console.log('checked count:', checked.length);
       doTextCorrectCommit(checked);
     });
     commitBox.append(commitBtn);
@@ -842,22 +869,25 @@ async function doTextCorrect() {
 }
 
 async function doTextCorrectCommit(items: JsonMap[]) {
-  if (!items.length) return;
+  if (!items.length) {
+    alert('没有选中任何术语，请先勾选。');
+    return;
+  }
   const commitItems = items.map((item) => ({
     term: item.term,
-    domain: state.textCorrect?.domain || state.textCorrect?.inferred_domain || '信息传输、软件和信息技术服务业',
-    source: 'text_correct_review',
-    confusable_terms: [item.original],
+    original: item.original || '',
   }));
   try {
-    await postJson('/api/text/correct-commit', { items: commitItems });
-    // refresh dict stats
+    const result = await postJson<JsonMap>('/api/text/correct-commit', { items: commitItems });
     const dict = await fetchJson<JsonMap>('/api/dictionary-stats');
     state.dict = dict;
     state.textCorrectSelectAll = false;
     render();
+    const nAdded = result?.result?.n_added ?? 0;
+    const nSkipped = result?.result?.n_skipped ?? 0;
+    alert(`导入完成：已添加 ${nAdded} 个，跳过 ${nSkipped} 个`);
   } catch (e: any) {
-    alert(String(e?.message || e));
+    alert('导入失败：' + String(e?.message || e));
   }
 }
 function docPanel(): HTMLElement {

@@ -64,6 +64,9 @@ class TtsGenerateSelectedRequest(BaseModel):
     voice: str = "zh-CN-XiaoxiaoNeural"
     concurrency: int = 4
 
+class TextCorrectJudgeRequest(BaseModel):
+    items: list[dict[str, Any]]
+
 class CommitRequest(BaseModel):
     items: list[dict[str, Any]]
 
@@ -262,6 +265,14 @@ def create_app() -> FastAPI:
         )
         realtime.publish("text_correct", {"running": True})
         return {"accepted": True, "bootstrap": _bootstrap()}
+
+    @app.post("/api/text/correct-judge")
+    async def text_correct_judge(request: TextCorrectJudgeRequest) -> dict[str, Any]:
+        """Preview domain judgment for text correction terms without committing."""
+        if not request.items:
+            raise HTTPException(status_code=400, detail="没有要判别的术语")
+        result = await orchestrator.run_text_correct_judge(request.items)
+        return {"result": result}
 
     @app.post("/api/text/correct-commit")
     async def text_correct_commit(request: TextCorrectCommitRequest) -> dict[str, Any]:

@@ -137,9 +137,23 @@ class AsrAgentOrchestrator:
         self._last_text_correct_result = result
         return result
 
+    async def run_text_correct_judge(self, items: list[dict[str, Any]]) -> dict[str, Any]:
+        """Preview domain judgment for text correction terms (no commit)."""
+        import asyncio
+
+        def _work():
+            return asr_tools.judge_terms_preview(items)
+
+        return await asyncio.to_thread(_work)
+
     async def run_text_correct_commit(self, items: list[dict[str, Any]]) -> dict[str, Any]:
-        """Commit corrections to the domain dictionary."""
-        return await self.run_commit(items)
+        """Commit corrections to the domain dictionary with LLM domain judging."""
+        import asyncio
+
+        def _work():
+            return asr_tools.judge_and_commit_terms(items)
+
+        return await asyncio.to_thread(_work)
 
     def get_last_tts_result(self) -> dict[str, Any] | None:
         return self._last_tts_result
