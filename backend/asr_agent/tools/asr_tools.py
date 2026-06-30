@@ -21,6 +21,7 @@ from __future__ import annotations
 import os
 import re
 import sys
+import difflib
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -799,6 +800,7 @@ def recognize_and_correct(args: dict[str, Any]) -> dict[str, Any]:
 
     try:
         corrected = _llm_correct(text, retrieved, used_domain)
+        corrected = _constrain_correction_to_retrieved(text, corrected, retrieved)
     except Exception as exc:
         out["corrected_text"] = text
         out["correction_error"] = str(exc)
@@ -951,16 +953,22 @@ _CORRECT_SYSTEM = (
     "也可能是常见的输入法选词错误或形近字错误。你的任务是识别并修正所有明显的错误，输出修正后的完整文本。\n"
     "规则：\n"
     "1. 修正所有明显的同音/近音错字（如 包验→报验、顿构鸡→吨构机）。\n"
-    "2. 可以借助你对该领域专业术语的理解做修正，即使该术语未出现在参考表中。\n"
-    "3. 绝不改变原文语义、语气、标点和正常用词。拿不准的地方保持原样。\n"
-    "4. 只输出修正后的完整文本，不要加任何解释、标记或注释。"
+    "2. 优先参考候选术语列表；如果候选里没有合适词，也只能改成与原错误片段发音高度相近的中文词或短语。\n"
+    "3. 不要因为上下文语义看起来顺，就把原文改成另一个发音不相近的常见词。\n"
+    "4. 绝不改变原文语义、语气、标点和正常用词。拿不准的地方保持原样。\n"
+    "5. 如果无法找到发音足够接近、同时语境更顺的替换，就保持原文，不要强改。\n"
+    "6. 只输出修正后的完整文本，不要加任何解释、标记或注释。"
 )
 
 
 def _build_correct_prompt(text: str, terms: list[str], domain: str | None = None) -> str:
     term_str = "、".join(terms)
     domain_line = f"该段大致属于「{domain}」领域。\n" if domain else ""
-    term_block = f"参考领域术语（优先考虑这些词的纠正，但不需要局限于它们）：{term_str}。\n" if terms else ""
+    term_block = (
+        "参考领域术语候选（优先从这里选；如果不用这里的词，也必须保持与原片段发音高度相近）："
+        f"{term_str}。\n"
+        if terms else ""
+    )
     return (
         "下面是一段语音识别的初步转写结果，其中可能有同音/近音导致的错字。\n"
         f"{domain_line}"
@@ -981,6 +989,90 @@ def _llm_correct(text: str, terms: list[str], domain: str | None = None) -> str:
     # The model is told to output only the text; strip stray fences/quotes.
     cleaned = reply.strip().strip("`").strip()
     return cleaned or text
+
+
+def _best_candidate_anchor(text: str, terms: set[str]) -> str | None:
+    text = text.strip()
+    if not text:
+        return None
+    if text in terms:
+        return text
+    for term in terms:
+        if term and (text in term or term in text):
+            return term
+    return None
+
+
+def _pinyin_similarity(left: str, right: str) -> float:
+    from pypinyin import lazy_pinyin  # noqa: WPS433
+
+    left_key = lazy_pinyin(left, errors="default")
+    right_key = lazy_pinyin(right, errors="default")
+    if not left_key or not right_key:
+        return 0.0
+    return difflib.SequenceMatcher(None, left_key, right_key, autojunk=False).ratio()
+
+
+def _is_phonetically_plausible(old: str, new: str) -> bool:
+    old = old.strip()
+    new = new.strip()
+    if not old or not new:
+        return False
+    if abs(len(old) - len(new)) > 1:
+        return False
+    return _pinyin_similarity(old, new) >= 0.5
+
+
+def _shared_chinese_suffix(text: str) -> str:
+    suffix = []
+    for ch in text:
+        if '\u4e00' <= ch <= '\u9fff':
+            suffix.append(ch)
+        else:
+            break
+    return "".join(suffix[:1])
+
+
+def _constrain_correction_to_retrieved(original: str, corrected: str, retrieved: list[str]) -> str:
+    """Keep only edits that are retrieved terms or remain phonetically close to the source."""
+    if not corrected or corrected == original:
+        return corrected or original
+
+    retrieved_set = {term.strip() for term in retrieved if term and term.strip()}
+
+    pieces: list[str] = []
+    opcodes = difflib.SequenceMatcher(None, original, corrected, autojunk=False).get_opcodes()
+    for index, (tag, i1, i2, j1, j2) in enumerate(opcodes):
+        old = original[i1:i2]
+        new = corrected[j1:j2]
+
+        if tag == "equal":
+            pieces.append(old)
+            continue
+
+        if tag == "delete":
+            pieces.append(old)
+            continue
+
+        anchor = _best_candidate_anchor(new, retrieved_set)
+        plausible = _is_phonetically_plausible(old, new)
+        if not plausible and tag == "replace" and index + 1 < len(opcodes):
+            next_tag, ni1, ni2, nj1, nj2 = opcodes[index + 1]
+            if next_tag == "equal":
+                shared_old = original[ni1:ni2]
+                shared_new = corrected[nj1:nj2]
+                if shared_old == shared_new:
+                    suffix = _shared_chinese_suffix(shared_old)
+                    if suffix:
+                        plausible = _is_phonetically_plausible(old + suffix, new + suffix)
+
+        if anchor is not None or plausible:
+            pieces.append(new)
+            continue
+
+        pieces.append(old)
+
+    return "".join(pieces)
 
 # ---------------------------------------------------------------------------
 # TTS pipeline: domain terms → LLM sentences → edge-tts audio → JSON manifest
@@ -1033,6 +1125,31 @@ def _generate_one_sentence(term: str, domain: str | None = None) -> str | None:
         return None
     sentence = reply.strip().strip("""'"''「」『』""")
     return sentence if term in sentence else None
+
+
+def _generate_sentences(term: str, domain: str | None = None, count: int = 3) -> list[str]:
+    """Generate up to ``count`` unique sentences containing the term."""
+    target = max(0, count)
+    if target == 0:
+        return []
+
+    sentences: list[str] = []
+    seen: set[str] = set()
+    max_attempts = max(target * 3, target)
+
+    for _ in range(max_attempts):
+        if len(sentences) >= target:
+            break
+        sentence = _generate_one_sentence(term, domain)
+        if not sentence:
+            continue
+        normalized = sentence.strip()
+        if not normalized or normalized in seen:
+            continue
+        seen.add(normalized)
+        sentences.append(normalized)
+
+    return sentences
 
 
 async def _synthesize_one(sentence: str, output_path: str, voice: str, retries: int = 3) -> dict[str, Any]:
