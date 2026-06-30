@@ -1,7 +1,7 @@
 import './styles.css';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
-import { fetchJson, postJson, postForm, type JsonMap } from './api';
+import { apiUrl, fetchJson, postJson, postForm, type JsonMap } from './api';
 
 marked.setOptions({ breaks: true, gfm: true });
 
@@ -523,7 +523,7 @@ let _audioEl: HTMLAudioElement | null = null;
 
 function playSingleAudio(audioPath: string) {
   if (_audioEl) { _audioEl.pause(); _audioEl = null; }
-  const url = `/api/dictionary/tts-audio?file=${encodeURIComponent(audioPath.split('/').pop() || audioPath)}`;
+  const url = apiUrl(`/api/dictionary/tts-audio?file=${encodeURIComponent(audioPath.split('/').pop() || audioPath)}`);
   const a = new Audio(url);
   _audioEl = a;
   a.play().catch(() => {});
@@ -535,7 +535,7 @@ function playAudioSequence(paths: string[], results: JsonMap[]) {
   if (!okPaths.length) return;
   function next() {
     if (idx >= okPaths.length) { _audioEl = null; return; }
-    const url = `/api/dictionary/tts-audio?file=${encodeURIComponent(okPaths[idx].split('/').pop() || okPaths[idx])}`;
+    const url = apiUrl(`/api/dictionary/tts-audio?file=${encodeURIComponent(okPaths[idx].split('/').pop() || okPaths[idx])}`);
     const a = new Audio(url);
     _audioEl = a;
     a.onended = () => { idx++; next(); };
@@ -635,7 +635,7 @@ function ttsResultView(r: JsonMap): HTMLElement {
     const dlBtn = el('button', 'secondary full-width', '下载 JSON 清单') as HTMLButtonElement;
     dlBtn.addEventListener('click', () => {
       // fetch the manifest JSON and trigger download
-      fetch('/api/dictionary/tts-result').then((resp) => resp.blob()).then((blob) => {
+      fetch(apiUrl('/api/dictionary/tts-result')).then((resp) => resp.blob()).then((blob) => {
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url; a.download = 'tts_manifest.json'; a.click();
@@ -1277,7 +1277,7 @@ async function bootstrap() {
 }
 
 function connectSSE() {
-  const es = new EventSource('/api/events');
+  const es = new EventSource(apiUrl('/api/events'));
   es.onmessage = (ev) => {
     try {
       const msg = JSON.parse(ev.data);
