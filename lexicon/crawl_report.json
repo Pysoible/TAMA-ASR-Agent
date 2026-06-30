@@ -1,0 +1,97 @@
+{
+  "schema_version": "1.0",
+  "generated_at": "2026-05-25T14:48:46.779775+00:00",
+  "record_count": 12025,
+  "domain_counts": {
+    "公务员与机关办公": 4667,
+    "内容制作行业": 1479,
+    "制造业": 2420,
+    "房地产": 2443,
+    "政府机构": 1016
+  },
+  "source_count": 7,
+  "fields": {
+    "term": "标准词",
+    "aliases": "别名、简称、口语说法",
+    "domain": "领域",
+    "subdomain": "子领域",
+    "term_type": "词条类型",
+    "definition": "来源页面抽取或配置的释义",
+    "confusable_terms": "易混词，后续人工补充",
+    "example_sentences": "扩句或人工补充样例，后续生成",
+    "asr_weight": "ASR 热词/RAG 初始权重",
+    "review_status": "candidate 表示候选词，需人工审核"
+  },
+  "sources": [
+    {
+      "name": "国务院组织机构",
+      "url": "https://www.gov.cn/gwyzzjg/",
+      "domain": "政府机构",
+      "status_code": 200,
+      "content_type": "text/html",
+      "title": "国务院组织机构_中国政府网",
+      "text_length": 4009,
+      "error": null
+    },
+    {
+      "name": "公务员职务与职级并行规定",
+      "url": "https://www.gov.cn/zhengce/2019-03/27/content_5377422.htm",
+      "domain": "公务员与机关办公",
+      "status_code": 200,
+      "content_type": "text/html",
+      "title": "中共中央办公厅印发《公务员职务与职级并行规定》_最新政策_中国政府网",
+      "text_length": 6443,
+      "error": null
+    },
+    {
+      "name": "国家统计局房地产主要统计指标解释",
+      "url": "https://www.stats.gov.cn/sj/ndsj/2021/html/zb19.htm",
+      "domain": "房地产",
+      "status_code": 200,
+      "content_type": "text/html",
+      "title": "主要统计指标解释",
+      "text_length": 1073,
+      "error": null
+    },
+    {
+      "name": "国家统计局固定资产投资主要统计指标解释",
+      "url": "https://www.stats.gov.cn/sj/ndsj/2021/html/zb10.htm",
+      "domain": "房地产",
+      "status_code": 200,
+      "content_type": "text/html",
+      "title": "主要统计指标解释",
+      "text_length": 2823,
+      "error": null
+    },
+    {
+      "name": "国家统计局工业主要统计指标解释",
+      "url": "https://www.stats.gov.cn/sj/ndsj/2021/html/zb13.htm",
+      "domain": "制造业",
+      "status_code": 200,
+      "content_type": "text/html",
+      "title": "主要统计指标解释",
+      "text_length": 2345,
+      "error": null
+    },
+    {
+      "name": "国家统计局建筑业主要统计指标解释",
+      "url": "https://www.stats.gov.cn/sj/ndsj/2021/html/zb14.htm",
+      "domain": "制造业",
+      "status_code": 200,
+      "content_type": "text/html",
+      "title": "主要统计指标解释",
+      "text_length": 734,
+      "error": null
+    },
+    {
+      "name": "国家广播电视总局广播电视节目制作经营管理规定",
+      "url": "https://www.nrta.gov.cn/art/2015/5/21/art_1588_43694.html",
+      "domain": "内容制作行业",
+      "status_code": 200,
+      "content_type": "text/html",
+      "title": "国家广播电视总局 部门规章 广播电视节目制作经营管理规定",
+      "text_length": 2901,
+      "error": null
+    }
+  ]
+}

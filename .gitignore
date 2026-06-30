@@ -1,9 +1,8 @@
-.venv/
+.DS_Store
 __pycache__/
 *.pyc
-config.llm.json
-.env
-frontend/dist/
-frontend/node_modules/
+.pytest_cache/
+.venv/
+venv/
+runtime/
 node_modules/
-.DS_Store

@@ -1,0 +1,10 @@
+{
+  "status": "pass",
+  "checkedAt": "2026-06-03T11:58:42.031Z",
+  "workspace": "/Users/panyibo/Documents/说话人大模型/outputs/019e5d30-ad89-7322-acbe-874134d8c7cc/presentations/asr-domain-correction-pipeline",
+  "mapPath": "/Users/panyibo/Documents/说话人大模型/outputs/019e5d30-ad89-7322-acbe-874134d8c7cc/presentations/asr-domain-correction-pipeline/template-frame-map.json",
+  "inspectPath": "/Users/panyibo/Documents/说话人大模型/outputs/019e5d30-ad89-7322-acbe-874134d8c7cc/presentations/asr-domain-correction-pipeline/template-inspect/template-inspect.ndjson",
+  "sourceSlideCount": 5,
+  "issueCount": 0,
+  "issues": []
+}

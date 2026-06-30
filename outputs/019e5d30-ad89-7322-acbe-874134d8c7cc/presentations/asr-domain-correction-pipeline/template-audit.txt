@@ -1,0 +1,26 @@
+Task mode: template-following
+Primary profile: engineering-platform
+
+Source template inventory
+- Source slide 1: visual cover with full-bleed mountain/paraglider image, left title/meta text, Huawei logo and security footer.
+- Source slide 2: light gray contents-style page with red horizontal rule and one large body placeholder.
+- Source slide 3: white Chinese text page with title/content placeholders and Huawei footer logo.
+- Source slide 4: chart/table demonstration page with title placeholder, chart, table, red deletion stamp and Huawei footer logo.
+- Source slide 5: white closing/blank brand page with Huawei footer logo.
+
+Reusable slide types
+- Cover: opening thesis only.
+- Light gray divider: problem framing / narrative pivot.
+- White text page: architecture, engine, lexicon and roadmap explanation.
+- Chart/table page: data inventory and evaluation gates.
+- Closing page: next-step summary.
+
+Typography and brand rules
+- Preserve the template's Microsoft YaHei / Arial family, red accent (#C7000B / #C7000A), black text, restrained gray dividers and Huawei logo placement.
+- Keep wide whitespace and sparse content. Use short technical claims instead of dense paragraphs.
+- Do not alter inherited background images, logos or footer chrome.
+
+Insertion contract
+- Starter deck is created by duplicating mapped source slides.
+- Final authoring imports template-starter.pptx with artifact-tool, edits existing placeholders where present, adds only bounded lightweight text/line/shape primitives on blank template regions, and exports through PresentationFile.exportPptx.
+- The template inspection numbers are internally offset by one in template-inspect.ndjson; the source deck itself has 5 slides. Frame mapping references source deck slide order, while authoring validates final renders directly.

@@ -1,0 +1,101 @@
+{
+  "sourcePptx": "/Users/panyibo/Downloads/PPT模板-浅色版16-9.pptx",
+  "mapPath": "/Users/panyibo/Documents/说话人大模型/outputs/019e5d30-ad89-7322-acbe-874134d8c7cc/presentations/asr-domain-correction-pipeline/template-frame-map.json",
+  "output": "/Users/panyibo/Documents/说话人大模型/outputs/019e5d30-ad89-7322-acbe-874134d8c7cc/presentations/asr-domain-correction-pipeline/template-starter.pptx",
+  "outputBytes": 43698,
+  "sourceSlideCount": 5,
+  "slideCount": 8,
+  "previewDir": "/Users/panyibo/Documents/说话人大模型/outputs/019e5d30-ad89-7322-acbe-874134d8c7cc/presentations/asr-domain-correction-pipeline/template-starter-preview",
+  "layoutDir": "/Users/panyibo/Documents/说话人大模型/outputs/019e5d30-ad89-7322-acbe-874134d8c7cc/presentations/asr-domain-correction-pipeline/template-starter-layout",
+  "contactSheet": "/Users/panyibo/Documents/说话人大模型/outputs/019e5d30-ad89-7322-acbe-874134d8c7cc/presentations/asr-domain-correction-pipeline/template-starter-contact-sheet.png",
+  "slides": [
+    {
+      "outputSlide": 1,
+      "sourceSlide": 1,
+      "narrativeRole": "opening thesis",
+      "reuseMode": "duplicate-slide",
+      "editTargetCount": 3,
+      "previewPath": "/Users/panyibo/Documents/说话人大模型/outputs/019e5d30-ad89-7322-acbe-874134d8c7cc/presentations/asr-domain-correction-pipeline/template-starter-preview/starter-slide-01.png",
+      "previewRelativePath": "template-starter-preview/starter-slide-01.png",
+      "layoutPath": "/Users/panyibo/Documents/说话人大模型/outputs/019e5d30-ad89-7322-acbe-874134d8c7cc/presentations/asr-domain-correction-pipeline/template-starter-layout/starter-slide-01.layout.json",
+      "layoutRelativePath": "template-starter-layout/starter-slide-01.layout.json"
+    },
+    {
+      "outputSlide": 2,
+      "sourceSlide": 2,
+      "narrativeRole": "problem synthesis",
+      "reuseMode": "duplicate-slide",
+      "editTargetCount": 4,
+      "previewPath": "/Users/panyibo/Documents/说话人大模型/outputs/019e5d30-ad89-7322-acbe-874134d8c7cc/presentations/asr-domain-correction-pipeline/template-starter-preview/starter-slide-02.png",
+      "previewRelativePath": "template-starter-preview/starter-slide-02.png",
+      "layoutPath": "/Users/panyibo/Documents/说话人大模型/outputs/019e5d30-ad89-7322-acbe-874134d8c7cc/presentations/asr-domain-correction-pipeline/template-starter-layout/starter-slide-02.layout.json",
+      "layoutRelativePath": "template-starter-layout/starter-slide-02.layout.json"
+    },
+    {
+      "outputSlide": 3,
+      "sourceSlide": 4,
+      "narrativeRole": "benchmark proof table",
+      "reuseMode": "duplicate-slide",
+      "editTargetCount": 3,
+      "previewPath": "/Users/panyibo/Documents/说话人大模型/outputs/019e5d30-ad89-7322-acbe-874134d8c7cc/presentations/asr-domain-correction-pipeline/template-starter-preview/starter-slide-03.png",
+      "previewRelativePath": "template-starter-preview/starter-slide-03.png",
+      "layoutPath": "/Users/panyibo/Documents/说话人大模型/outputs/019e5d30-ad89-7322-acbe-874134d8c7cc/presentations/asr-domain-correction-pipeline/template-starter-layout/starter-slide-03.layout.json",
+      "layoutRelativePath": "template-starter-layout/starter-slide-03.layout.json"
+    },
+    {
+      "outputSlide": 4,
+      "sourceSlide": 3,
+      "narrativeRole": "pipeline map",
+      "reuseMode": "duplicate-slide",
+      "editTargetCount": 2,
+      "previewPath": "/Users/panyibo/Documents/说话人大模型/outputs/019e5d30-ad89-7322-acbe-874134d8c7cc/presentations/asr-domain-correction-pipeline/template-starter-preview/starter-slide-04.png",
+      "previewRelativePath": "template-starter-preview/starter-slide-04.png",
+      "layoutPath": "/Users/panyibo/Documents/说话人大模型/outputs/019e5d30-ad89-7322-acbe-874134d8c7cc/presentations/asr-domain-correction-pipeline/template-starter-layout/starter-slide-04.layout.json",
+      "layoutRelativePath": "template-starter-layout/starter-slide-04.layout.json"
+    },
+    {
+      "outputSlide": 5,
+      "sourceSlide": 3,
+      "narrativeRole": "correction engine",
+      "reuseMode": "duplicate-slide",
+      "editTargetCount": 2,
+      "previewPath": "/Users/panyibo/Documents/说话人大模型/outputs/019e5d30-ad89-7322-acbe-874134d8c7cc/presentations/asr-domain-correction-pipeline/template-starter-preview/starter-slide-05.png",
+      "previewRelativePath": "template-starter-preview/starter-slide-05.png",
+      "layoutPath": "/Users/panyibo/Documents/说话人大模型/outputs/019e5d30-ad89-7322-acbe-874134d8c7cc/presentations/asr-domain-correction-pipeline/template-starter-layout/starter-slide-05.layout.json",
+      "layoutRelativePath": "template-starter-layout/starter-slide-05.layout.json"
+    },
+    {
+      "outputSlide": 6,
+      "sourceSlide": 3,
+      "narrativeRole": "lexicon rag architecture",
+      "reuseMode": "duplicate-slide",
+      "editTargetCount": 2,
+      "previewPath": "/Users/panyibo/Documents/说话人大模型/outputs/019e5d30-ad89-7322-acbe-874134d8c7cc/presentations/asr-domain-correction-pipeline/template-starter-preview/starter-slide-06.png",
+      "previewRelativePath": "template-starter-preview/starter-slide-06.png",
+      "layoutPath": "/Users/panyibo/Documents/说话人大模型/outputs/019e5d30-ad89-7322-acbe-874134d8c7cc/presentations/asr-domain-correction-pipeline/template-starter-layout/starter-slide-06.layout.json",
+      "layoutRelativePath": "template-starter-layout/starter-slide-06.layout.json"
+    },
+    {
+      "outputSlide": 7,
+      "sourceSlide": 4,
+      "narrativeRole": "evaluation gates table",
+      "reuseMode": "duplicate-slide",
+      "editTargetCount": 3,
+      "previewPath": "/Users/panyibo/Documents/说话人大模型/outputs/019e5d30-ad89-7322-acbe-874134d8c7cc/presentations/asr-domain-correction-pipeline/template-starter-preview/starter-slide-07.png",
+      "previewRelativePath": "template-starter-preview/starter-slide-07.png",
+      "layoutPath": "/Users/panyibo/Documents/说话人大模型/outputs/019e5d30-ad89-7322-acbe-874134d8c7cc/presentations/asr-domain-correction-pipeline/template-starter-layout/starter-slide-07.layout.json",
+      "layoutRelativePath": "template-starter-layout/starter-slide-07.layout.json"
+    },
+    {
+      "outputSlide": 8,
+      "sourceSlide": 5,
+      "narrativeRole": "next-step summary",
+      "reuseMode": "duplicate-slide",
+      "editTargetCount": 3,
+      "previewPath": "/Users/panyibo/Documents/说话人大模型/outputs/019e5d30-ad89-7322-acbe-874134d8c7cc/presentations/asr-domain-correction-pipeline/template-starter-preview/starter-slide-08.png",
+      "previewRelativePath": "template-starter-preview/starter-slide-08.png",
+      "layoutPath": "/Users/panyibo/Documents/说话人大模型/outputs/019e5d30-ad89-7322-acbe-874134d8c7cc/presentations/asr-domain-correction-pipeline/template-starter-layout/starter-slide-08.layout.json",
+      "layoutRelativePath": "template-starter-layout/starter-slide-08.layout.json"
+    }
+  ]
+}

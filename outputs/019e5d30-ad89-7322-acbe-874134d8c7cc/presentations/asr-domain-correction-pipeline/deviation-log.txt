@@ -1,0 +1,5 @@
+Intentional deviations
+- Added editable text, thin connectors and small proof objects to blank template regions because the source PPTX is a sparse corporate template rather than a content-rich source deck.
+- Removed the red diagonal chart-demo instruction on data-style pages.
+- Did not reuse the template's sample carrier table content; it is only a color and spacing reference.
+- Kept inherited Huawei logo and footer treatment where rendered by the source template.
