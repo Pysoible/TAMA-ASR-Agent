@@ -668,6 +668,69 @@ def recognize_and_correct(args: dict[str, Any]) -> dict[str, Any]:
     out["corrected_text"] = corrected
     out["applied_terms"] = applied
     return out
+def correct_text_with_diff(text: str, domain: str | None = None, top_k: int = 30) -> dict[str, Any]:
+    """Run correction and return a structured diff so the frontend can render changes.
+
+    Returns the correction result plus a list of diff segments categorised as
+    ``equal``, ``delete``, ``replace``, or ``insert``, each with the affected
+    span and (for replacements) the corresponding term that maps to the
+    dictionary when possible.
+    """
+    import difflib
+
+    result = recognize_and_correct({
+        "text": text, "domain": domain, "top_k": top_k, "mode": "correct",
+    })
+    if not result.get("ok"):
+        return result
+
+    original = text
+    corrected = result.get("corrected_text") or original
+
+    # Fine-grained character diff
+    sm = difflib.SequenceMatcher(None, original, corrected)
+    segments: list[dict[str, Any]] = []
+
+    raw_retrieved: list[str] = result.get("retrieved") or []
+    retrieved_set = set(raw_retrieved)
+
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag == "equal":
+            if i1 < i2:
+                segments.append({"kind": "equal", "original": original[i1:i2], "corrected": corrected[j1:j2]})
+        elif tag == "delete":
+            seg_text = original[i1:i2]
+            matched = _best_match_term(seg_text, retrieved_set)
+            segments.append({"kind": "delete", "original": seg_text, "corrected": "", "term": matched})
+        elif tag == "insert":
+            seg_text = corrected[j1:j2]
+            matched = _best_match_term(seg_text, retrieved_set)
+            segments.append({"kind": "insert", "original": "", "corrected": seg_text, "term": matched})
+        elif tag == "replace":
+            old = original[i1:i2]
+            new = corrected[j1:j2]
+            old_matched = _best_match_term(old, retrieved_set)
+            new_matched = _best_match_term(new, retrieved_set)
+            segments.append({"kind": "replace", "original": old, "corrected": new,
+                             "term": new_matched or old_matched or new})
+
+    result["diff"] = segments
+    result["original_text"] = original
+    return result
+
+
+def _best_match_term(text: str, terms: set[str]) -> str | None:
+    """Return the best-matching term from the retrieved set for a small text span."""
+    text = text.strip()
+    if not text:
+        return None
+    if text in terms:
+        return text
+    for t in terms:
+        if t and (t in text or text in t):
+            return t
+    return None
+
 
 
 def _infer_domain(retriever, text: str, k: int) -> tuple[str | None, list[str]]:
@@ -729,3 +792,330 @@ def _llm_correct(text: str, terms: list[str], domain: str | None = None) -> str:
     # The model is told to output only the text; strip stray fences/quotes.
     cleaned = reply.strip().strip("`").strip()
     return cleaned or text
+
+# ---------------------------------------------------------------------------
+# TTS pipeline: domain terms → LLM sentences → edge-tts audio → JSON manifest
+# ---------------------------------------------------------------------------
+_SENTENCE_SYSTEM = (
+    "你是中文语料生成器。给定一个中文专业术语，生成 3 句自然流畅的中文句子，每句一行，要求：\\n"
+    "1. 每句必须在语义上自然包含该术语，不能生硬拼接。\\n"
+    "2. 每句长度 12-30 字，适合语音合成朗读。\\n"
+    "3. 3 句的语境尽量不同（如一句操作说明、一句行业对话、一句新闻报道），覆盖不同使用场景。\\n"
+    "只输出 3 句话，每句一行，不要编号、不要引号、不要任何解释。"
+)
+
+_ZH_VOICES = [
+    "zh-CN-XiaoxiaoNeural",   # Female, 标准女声
+    "zh-CN-XiaoyiNeural",     # Female
+    "zh-CN-YunjianNeural",    # Male
+    "zh-CN-YunxiNeural",      # Male, 标准男声
+    "zh-CN-YunxiaNeural",     # Male
+    "zh-CN-YunyangNeural",    # Male, 新闻播报风格
+]
+
+
+def list_tts_voices() -> list[dict[str, str]]:
+    """Return available Chinese TTS voices with labels."""
+    labels = {
+        "zh-CN-XiaoxiaoNeural": "晓晓（女声·标准）",
+        "zh-CN-XiaoyiNeural": "晓伊（女声）",
+        "zh-CN-YunjianNeural": "云健（男声）",
+        "zh-CN-YunxiNeural": "云希（男声·标准）",
+        "zh-CN-YunxiaNeural": "云夏（男声）",
+        "zh-CN-YunyangNeural": "云扬（男声·新闻）",
+    }
+    return [{"id": v, "label": labels.get(v, v)} for v in _ZH_VOICES]
+
+
+def _generate_one_sentence(term: str, domain: str | None = None) -> str | None:
+    """Generate a natural sentence containing the term using LLM."""
+    _ensure_importable()
+    from domain_terms import llm_client  # noqa: WPS433
+
+    domain_hint = f"该术语属于「{domain}」领域。" if domain else ""
+    messages = [
+        {"role": "system", "content": _SENTENCE_SYSTEM},
+        {"role": "user", "content": f"术语：{term}\n{domain_hint}"},
+    ]
+    try:
+        reply = llm_client.chat(messages, max_tokens=200, temperature=0.7)
+    except Exception as exc:
+        print(f"[TTS] LLM sentence gen failed for '{term}': {exc}", flush=True)
+        return None
+    sentence = reply.strip().strip("""'"''「」『』""")
+    return sentence if term in sentence else None
+
+
+async def _synthesize_one(sentence: str, output_path: str, voice: str, retries: int = 3) -> dict[str, Any]:
+    """Synthesize one sentence with retry on network errors."""
+    import asyncio
+    import edge_tts
+
+    last_error = None
+    for attempt in range(retries):
+        try:
+            comm = edge_tts.Communicate(sentence, voice)
+            await asyncio.wait_for(comm.save(output_path), timeout=30.0)
+            size = os.path.getsize(output_path) if os.path.exists(output_path) else 0
+            if size > 0:
+                return {"ok": True, "audio_file": output_path, "size_bytes": size}
+            last_error = "empty output"
+        except asyncio.TimeoutError:
+            last_error = "timeout (30s)"
+        except Exception as exc:
+            last_error = str(exc)
+        if attempt < retries - 1:
+            await asyncio.sleep(1.5 * (attempt + 1))  # backoff: 1.5s, 3s, 4.5s
+    return {"ok": False, "error": last_error or "unknown"}
+
+
+def _batch_synthesize(tasks: list[tuple[int, int, str, str, str]], concurrency: int = 3) -> dict[tuple[int, int], dict[str, Any]]:
+    """Run all TTS tasks in a single event loop with concurrency control + retry.
+
+    Args:
+        tasks: list of (item_idx, sent_idx, sentence, audio_path, voice)
+        concurrency: max concurrent TTS calls
+
+    Returns:
+        {(item_idx, sent_idx): result_dict}
+    """
+    import asyncio
+
+    async def _run():
+        sem = asyncio.Semaphore(concurrency)
+
+        async def _one(idx: tuple[int, int], sent: str, apath: str, voice: str):
+            async with sem:
+                return idx, await _synthesize_one(sent, apath, voice)
+
+        coros = [_one((i, si), sent, apath, voice) for i, si, sent, apath, voice in tasks]
+        results = await asyncio.gather(*coros, return_exceptions=True)
+        out: dict[tuple[int, int], dict[str, Any]] = {}
+        for res in results:
+            if isinstance(res, BaseException):
+                continue
+            idx, r = res
+            out[idx] = r
+        return out
+
+    return asyncio.run(_run())
+
+
+def expand_terms_to_audio(
+    domains: list[str] | None = None,
+    per_domain: int = 0,
+    output_dir: str | None = None,
+    voice: str = "zh-CN-XiaoxiaoNeural",
+    concurrency: int = 4,
+) -> dict[str, Any]:
+    """Master pipeline: domain terms → LLM sentences → TTS audio → JSON manifest.
+
+    Args:
+        domains: Domain names to pull terms from. None or empty = all domains.
+        per_domain: Max terms per domain. 0 = all terms.
+        output_dir: Where to write audio files. Defaults to workspace/tts_output/.
+        voice: edge-tts voice ShortName.
+        concurrency: Max parallel TTS calls.
+
+    Returns:
+        JSON-serializable manifest dict with per-term entries.
+    """
+    import datetime
+    import hashlib
+    import re
+    import time
+
+    try:
+        dic = _load_dictionary()
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+    # Collect terms
+    domain_set = set(domains) if domains else None
+    terms_by_domain: dict[str, list[dict[str, Any]]] = {}
+    for t in dic.terms:
+        d = t.get("domain", "")
+        if domain_set and d not in domain_set:
+            continue
+        terms_by_domain.setdefault(d, []).append(t)
+
+    # Sort by final_score descending, take top per_domain per domain (0 = all)
+    selected: list[dict[str, Any]] = []
+    for d, items in terms_by_domain.items():
+        items.sort(key=lambda x: (x.get("auto_meta") or {}).get("final_score", 0), reverse=True)
+        selected.extend(items if per_domain <= 0 else items[:per_domain])
+
+    if not selected:
+        return {"ok": True, "total_terms": 0, "items": [], "note": "没有匹配的术语"}
+
+    # Set up output directory
+    out = Path(output_dir or os.path.join(os.path.dirname(str(dic.path)), "tts_output"))
+    out.mkdir(parents=True, exist_ok=True)
+
+    # Step 1: Generate sentences (sequential, LLM calls are the bottleneck anyway)
+    t0 = time.perf_counter()
+    items: list[dict[str, Any]] = []
+    total_sentence_ok = 0
+    for t in selected:
+        term = t.get("term", "")
+        domain = t.get("domain", "")
+        sentences = _generate_sentences(term, domain, count=3)
+        safe_term = re.sub(r'[\\/:*?"<>|]', '_', term)
+        file_stem = f"{safe_term}_{hashlib.md5(term.encode()).hexdigest()[:6]}"
+        audio_files: list[str] = []
+        for si in range(3):
+            audio_files.append(str(out / f"{file_stem}_{si}.mp3") if si > 0 else str(out / f"{file_stem}.mp3"))
+        n_ok_sents = len(sentences)
+        total_sentence_ok += n_ok_sents
+        items.append({
+            "term": term,
+            "domain": domain,
+            "pinyin": t.get("pinyin", ""),
+            "final_score": (t.get("auto_meta") or {}).get("final_score"),
+            "sentences": sentences,
+            "audio_files": audio_files,
+            "audio_results": [{"ok": False} for _ in range(3)],
+            "ok": False,
+        })
+
+    # Step 2: Batch synthesize with retry and concurrency control
+    synth_tasks = [(i, si, sent, items[i]["audio_files"][si], voice)
+                   for i, item in enumerate(items)
+                   for si, sent in enumerate(item["sentences"])
+                   if si < len(item["audio_files"])]
+    tts_concurrency = max(1, min(concurrency, 3))
+    results = _batch_synthesize(synth_tasks, concurrency=tts_concurrency)
+
+    for (i, si), r in results.items():
+        items[i]["audio_results"][si] = {
+            "ok": r.get("ok", False),
+            "audio_file": items[i]["audio_files"][si],
+            "size_bytes": r.get("size_bytes"),
+            "error": r.get("error"),
+        }
+
+    for item in items:
+        n_audio_ok = sum(1 for ar in item["audio_results"] if ar.get("ok"))
+        item["ok"] = n_audio_ok > 0
+        item["n_audio_ok"] = n_audio_ok
+
+    elapsed = round(time.perf_counter() - t0, 1)
+    total_audio_ok = sum(it.get("n_audio_ok", 0) for it in items)
+
+    manifest = {
+        "generated_at": datetime.datetime.now().isoformat(),
+        "total_terms": len(items),
+        "sentences_generated": total_sentence_ok,
+        "audio_files_ok": total_audio_ok,
+        "output_dir": str(out),
+        "voice": voice,
+        "elapsed_sec": elapsed,
+        "items": items,
+    }
+    # Write manifest to output dir
+    manifest_path = out / "tts_manifest.json"
+    import json
+
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    return {"ok": True, **manifest, "manifest_file": str(manifest_path)}
+
+
+def expand_selected_terms_to_audio(
+    terms: list[str],
+    output_dir: str | None = None,
+    voice: str = "zh-CN-XiaoxiaoNeural",
+    concurrency: int = 4,
+) -> dict[str, Any]:
+    """Generate TTS for a specific list of terms (not domain-based).
+
+    Looks up each term in the dictionary to get domain/score context, then
+    runs the same sentence→audio pipeline.
+    """
+    import datetime
+    import hashlib
+    import json
+    import re
+    import time
+
+    terms = [t.strip() for t in terms if t and t.strip()]
+    if not terms:
+        return {"ok": False, "error": "术语列表为空"}
+
+    try:
+        dic = _load_dictionary()
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+    # Build lookup: term → dict entry
+    term_map: dict[str, dict[str, Any]] = {}
+    for t in dic.terms:
+        tm = t.get("term", "")
+        if tm in terms:
+            term_map[tm] = t
+
+    out = Path(output_dir or os.path.join(os.path.dirname(str(dic.path)), "tts_output"))
+    out.mkdir(parents=True, exist_ok=True)
+
+    t0 = time.perf_counter()
+    items: list[dict[str, Any]] = []
+    total_sentence_ok = 0
+
+    for term in terms:
+        entry = term_map.get(term, {})
+        domain = entry.get("domain", "")
+        sentences = _generate_sentences(term, domain, count=3)
+        safe_term = re.sub(r'[\\/:*?"<>|]', '_', term)
+        file_stem = f"{safe_term}_{hashlib.md5(term.encode()).hexdigest()[:6]}"
+        audio_files: list[str] = []
+        for si in range(3):
+            audio_files.append(str(out / f"{file_stem}_{si}.mp3") if si > 0 else str(out / f"{file_stem}.mp3"))
+        n_ok_sents = len(sentences)
+        total_sentence_ok += n_ok_sents
+        items.append({
+            "term": term,
+            "domain": domain,
+            "pinyin": entry.get("pinyin", ""),
+            "final_score": (entry.get("auto_meta") or {}).get("final_score"),
+            "sentences": sentences,
+            "audio_files": audio_files,
+            "audio_results": [{"ok": False} for _ in range(3)],
+            "ok": False,
+        })
+
+    synth_tasks = [(i, si, sent, items[i]["audio_files"][si], voice)
+                   for i, item in enumerate(items)
+                   for si, sent in enumerate(item["sentences"])
+                   if si < len(item["audio_files"])]
+    tts_concurrency = max(1, min(concurrency, 3))
+    results = _batch_synthesize(synth_tasks, concurrency=tts_concurrency)
+
+    for (i, si), r in results.items():
+        items[i]["audio_results"][si] = {
+            "ok": r.get("ok", False),
+            "audio_file": items[i]["audio_files"][si],
+            "size_bytes": r.get("size_bytes"),
+            "error": r.get("error"),
+        }
+
+    for item in items:
+        n_audio_ok = sum(1 for ar in item["audio_results"] if ar.get("ok"))
+        item["ok"] = n_audio_ok > 0
+        item["n_audio_ok"] = n_audio_ok
+
+    elapsed = round(time.perf_counter() - t0, 1)
+    total_audio_ok = sum(it.get("n_audio_ok", 0) for it in items)
+
+    manifest = {
+        "generated_at": datetime.datetime.now().isoformat(),
+        "total_terms": len(items),
+        "sentences_generated": total_sentence_ok,
+        "audio_files_ok": total_audio_ok,
+        "output_dir": str(out),
+        "voice": voice,
+        "elapsed_sec": elapsed,
+        "items": items,
+    }
+    manifest_path = out / "tts_manifest.json"
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {"ok": True, **manifest, "manifest_file": str(manifest_path)}

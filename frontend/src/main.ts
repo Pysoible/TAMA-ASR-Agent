@@ -21,16 +21,32 @@ const state: {
   view: 'chat' | 'domain' | 'review';
   domainData: JsonMap | null;
   domainLoading: boolean;
+  domainSelectMode: boolean;
   proposal: JsonMap | null;
   proposalRunning: boolean;
   selection: Set<string>;
   manual: JsonMap[];
   commitResult: JsonMap | null;
+  textCorrect: JsonMap | null;
+  textCorrectRunning: boolean;
+  textCorrectInput: string;
+  textCorrectSelectAll: boolean;
+  tts: JsonMap | null;
+  ttsRunning: boolean;
+  ttsVoices: JsonMap[];
+  ttsPerDomain: number;
+  ttsLimitEnabled: boolean;
+  ttsVoice: string;
+  ttsDomains: string[];
+  ttsSelection: Set<string>;
 } = {
   parts: [], dict: null, llm: null, running: false, sending: false,
   dictResult: null, dictRunning: false, asr: null, asrResult: null, asrRunning: false,
-  view: 'chat', domainData: null, domainLoading: false,
+  view: 'chat', domainData: null, domainLoading: false, domainSelectMode: false,
   proposal: null, proposalRunning: false, selection: new Set(), manual: [], commitResult: null,
+  textCorrect: null, textCorrectRunning: false, textCorrectInput: '', textCorrectSelectAll: false,
+  tts: null, ttsRunning: false, ttsVoices: [], ttsPerDomain: 10, ttsLimitEnabled: false, ttsVoice: 'zh-CN-XiaoxiaoNeural', ttsDomains: [],
+  ttsSelection: new Set(),
 };
 
 const DOMAINS = ['制造行业', '公共事业与政府机构', '房产', '金融行业', '能源', '路建', '建筑', '建材', '资源与重工业', '商贸与零售行业'];
@@ -224,8 +240,10 @@ function rightRail(): HTMLElement {
   rail.append(dp);
 
   rail.append(expandPanel());
-  rail.append(docPanel());
   rail.append(audioPanel());
+  rail.append(textCorrectPanel());
+  rail.append(ttsPanel());
+  rail.append(docPanel());
 
   // examples panel
   const ep = el('div', 'panel');
@@ -365,6 +383,483 @@ function asrResultView(r: JsonMap): HTMLElement {
   return box;
 }
 
+function expectedTtsCount(): number {
+  if (!state.dict?.ok || !state.dict.domain_counts) return 0;
+  const domains = state.ttsDomains.length > 0 ? state.ttsDomains : Object.keys(state.dict.domain_counts);
+  let total = 0;
+  const limit = state.ttsLimitEnabled ? state.ttsPerDomain : 0;
+  for (const d of domains) {
+    const n = state.dict.domain_counts[d] || 0;
+    total += limit > 0 ? Math.min(n, limit) : n;
+  }
+  return total;
+}
+
+function ttsPanel(): HTMLElement {
+  const p = el('div', 'panel');
+  const head = el('h3');
+  head.append(document.createTextNode('TTS语料生成'));
+  if (state.ttsRunning) head.append(el('span', 'count', '生成中…'));
+  if (state.tts?.ok) head.append(el('span', 'count', `${state.tts.audio_files_ok ?? 0} 音频 / ${state.tts.total_terms ?? 0} 术语`));
+  p.append(head);
+  p.append(el('div', 'muted-note', '把领域词库中的术语扩展为自然句子，再用 TTS 合成语音，输出 JSON 汇总清单。'));
+
+  // domain selector
+  if (state.dict?.ok) {
+    const counts: Record<string, number> = state.dict.domain_counts || {};
+    const domainNames = Object.keys(counts).sort();
+    if (domainNames.length > 0) {
+      if (state.ttsDomains.length === 0) state.ttsDomains = [...domainNames];
+      p.append(el('div', 'field-label', '选择领域（默认全选）'));
+      const domainChips = el('div', 'chips');
+      for (const d of domainNames) {
+        const checked = state.ttsDomains.includes(d);
+        const row = el('div', 'form-row');
+        row.style.marginTop = '4px';
+
+        const chip = el('label', 'inline checkbox') as HTMLLabelElement;
+        const cb = el('input') as HTMLInputElement;
+        cb.type = 'checkbox'; cb.checked = checked;
+        cb.addEventListener('change', () => {
+          if (cb.checked) { if (!state.ttsDomains.includes(d)) state.ttsDomains.push(d); }
+          else { state.ttsDomains = state.ttsDomains.filter((x) => x !== d); }
+        });
+        chip.append(cb, document.createTextNode(` ${d} (${counts[d] || 0})`));
+        cb.addEventListener('change', () => { updateCountPreview(); });
+
+        const linkBtn = el('button', 'ghost-x', '→') as HTMLButtonElement;
+        linkBtn.style.fontSize = '11px'; linkBtn.style.minHeight = '20px'; linkBtn.style.padding = '0 4px';
+        linkBtn.title = `查看「${d}」全部词`;
+        linkBtn.addEventListener('click', () => openDomain(d));
+
+        row.append(chip, linkBtn);
+        domainChips.append(row);
+      }
+      p.append(domainChips);
+    }
+  }
+
+  // live count preview
+  const countPreview = el('div', 'muted-note');
+  countPreview.style.marginTop = '4px';
+  const updateCountPreview = () => {
+    const n = expectedTtsCount();
+    countPreview.innerHTML = n > 0 ? `将生成 <b>${n}</b> 个术语的 TTS 语料` : '未选择任何领域';
+  };
+
+  // per_domain (optional)
+  const numRow = el('div', 'form-row');
+  const limitCb = el('input') as HTMLInputElement;
+  limitCb.type = 'checkbox'; limitCb.checked = state.ttsLimitEnabled;
+  const limitLabel = el('label', 'inline checkbox');
+  limitLabel.append(limitCb, document.createTextNode(' 限制数量'));
+  const num = el('input', 'num') as HTMLInputElement;
+  num.type = 'number'; num.min = '1'; num.max = '999'; num.value = String(state.ttsPerDomain);
+  num.disabled = state.ttsRunning || !state.ttsLimitEnabled;
+  num.style.opacity = state.ttsLimitEnabled ? '1' : '0.4';
+  limitCb.addEventListener('change', () => {
+    state.ttsLimitEnabled = limitCb.checked;
+    num.disabled = state.ttsRunning || !limitCb.checked;
+    num.style.opacity = limitCb.checked ? '1' : '0.4';
+    updateCountPreview();
+  });
+  num.addEventListener('input', () => {
+    state.ttsPerDomain = Math.max(1, Number(num.value) || 10);
+    updateCountPreview();
+  });
+  numRow.append(limitLabel, num, el('span', undefined, ' 个/领域'));
+  numRow.style.flexWrap = 'wrap';
+
+  // voice selector
+  if (state.ttsVoices.length > 0) {
+    const sel = el('select', 'mini-input') as HTMLSelectElement;
+    sel.style.flex = '1';
+    for (const v of state.ttsVoices) {
+      const opt = el('option') as HTMLOptionElement;
+      opt.value = v.id; opt.textContent = v.label;
+      if (v.id === state.ttsVoice) opt.selected = true;
+      sel.append(opt);
+    }
+    sel.addEventListener('change', () => { state.ttsVoice = sel.value; });
+    numRow.append(sel);
+  }
+  p.append(numRow);
+
+  const btn = el('button', undefined, state.ttsRunning ? '生成中…' : '开始生成') as HTMLButtonElement;
+  btn.disabled = state.ttsRunning;
+  btn.addEventListener('click', () => {
+    const perDomain = state.ttsLimitEnabled ? state.ttsPerDomain : 0;
+    doTtsGenerate(perDomain);
+  });
+  p.append(btn);
+
+  // cross-domain selection summary + generate button
+  if (state.ttsSelection.size > 0) {
+    const selBar = el('div', 'domain-tts-bar');
+    selBar.style.marginTop = '8px';
+    selBar.append(el('span', undefined, `已跨领域选择 ${state.ttsSelection.size} 个术语`));
+    const genSelBtn = el('button', undefined, state.ttsRunning ? '生成中…' : '生成已选') as HTMLButtonElement;
+    genSelBtn.style.fontSize = '11px'; genSelBtn.style.minHeight = '28px';
+    genSelBtn.disabled = state.ttsRunning;
+    genSelBtn.addEventListener('click', () => doTtsGenerateSelected(Array.from(state.ttsSelection)));
+    const clrBtn = el('button', 'secondary', '清空选择') as HTMLButtonElement;
+    clrBtn.style.fontSize = '11px'; clrBtn.style.minHeight = '28px';
+    clrBtn.addEventListener('click', () => { state.ttsSelection = new Set(); render(); });
+    selBar.append(genSelBtn, clrBtn);
+    p.append(selBar);
+  }
+
+  // result
+  if (state.tts?.ok) {
+    p.append(ttsResultView(state.tts));
+  } else if (state.tts && !state.tts.ok) {
+    p.append(el('div', 'sys-error', escapeHtml(state.tts.error || '生成失败')));
+  }
+
+  return p;
+}
+
+let _audioEl: HTMLAudioElement | null = null;
+
+function playSingleAudio(audioPath: string) {
+  if (_audioEl) { _audioEl.pause(); _audioEl = null; }
+  const url = `/api/dictionary/tts-audio?file=${encodeURIComponent(audioPath.split('/').pop() || audioPath)}`;
+  const a = new Audio(url);
+  _audioEl = a;
+  a.play().catch(() => {});
+}
+
+function playAudioSequence(paths: string[], results: JsonMap[]) {
+  let idx = 0;
+  const okPaths = paths.filter((_, i) => results[i]?.ok);
+  if (!okPaths.length) return;
+  function next() {
+    if (idx >= okPaths.length) { _audioEl = null; return; }
+    const url = `/api/dictionary/tts-audio?file=${encodeURIComponent(okPaths[idx].split('/').pop() || okPaths[idx])}`;
+    const a = new Audio(url);
+    _audioEl = a;
+    a.onended = () => { idx++; next(); };
+    a.play().catch(() => {});
+  }
+  if (_audioEl) { _audioEl.pause(); _audioEl = null; }
+  next();
+}
+
+function ttsResultView(r: JsonMap): HTMLElement {
+  const box = el('div', 'dict-result');
+  const elapsed = r.elapsed_sec ? ` · ${r.elapsed_sec}s` : '';
+  const failed = (r.total_terms ?? 0) - (r.audio_files_ok ?? 0);
+  const headLine = `生成完成${elapsed} · 语句 ${r.sentences_generated ?? 0} · 音频 ${r.audio_files_ok ?? 0} · 术语 ${r.total_terms ?? 0}`;
+  box.append(el('div', 'res-head', headLine));
+  if (failed > 0) {
+    box.append(el('div', 'muted-note', `${failed} 个音频合成失败（详见 JSON）`));
+  }
+  if (r.output_dir) box.append(el('div', 'muted-note', `输出目录: ${escapeHtml(r.output_dir)}`));
+  if (r.manifest_file) box.append(el('div', 'muted-note', `清单: ${escapeHtml(r.manifest_file)}`));
+
+  const items = (r.items || []) as JsonMap[];
+  if (items.length > 0) {
+    const list = el('div', 'res-list');
+    list.style.maxHeight = '360px';
+    for (const it of items.slice(0, 50)) {
+      const icon = it.ok ? '✓' : '✗';
+      const cls = it.ok ? 'res-add' : 'res-rej';
+      const term = escapeHtml(it.term || '');
+      const sentences = (it.sentences || []) as string[];
+      const audioFiles = (it.audio_files || []) as string[];
+      const audioResults = (it.audio_results || []) as JsonMap[];
+      const nAudio = it.n_audio_ok ?? 0;
+
+      const row = el('div', cls);
+      row.style.padding = '4px 0';
+
+      // Term header with play-all button
+      const hdr = el('div');
+      hdr.style.display = 'flex'; hdr.style.alignItems = 'center'; hdr.style.gap = '6px';
+      hdr.style.cursor = 'pointer';
+      const toggle = el('span', undefined, '▶');
+      toggle.style.fontSize = '10px'; toggle.style.transition = 'transform 0.2s';
+      hdr.append(toggle, el('span', undefined, `${icon} ${term}`));
+      if (nAudio > 0) {
+        const playAll = el('button', undefined, `▶ 播放全部(${nAudio})`) as HTMLButtonElement;
+        playAll.style.fontSize = '10px'; playAll.style.minHeight = '22px'; playAll.style.padding = '0 8px';
+        playAll.addEventListener('click', (e) => {
+          e.stopPropagation();
+          playAudioSequence(audioFiles, audioResults);
+        });
+        hdr.append(playAll);
+      }
+      if (sentences.length > 0) {
+        hdr.append(el('span', 'muted-note', `[${nAudio}/${sentences.length}]`));
+      }
+      row.append(hdr);
+
+      // Expandable detail: 3 sentences with audio players
+      const detail = el('div');
+      detail.style.display = 'none'; detail.style.paddingLeft = '18px'; detail.style.marginTop = '4px';
+      for (let si = 0; si < sentences.length; si++) {
+        const sRow = el('div');
+        sRow.style.display = 'flex'; sRow.style.alignItems = 'center'; sRow.style.gap = '6px';
+        sRow.style.fontSize = '11px'; sRow.style.marginBottom = '3px';
+        const ar = audioResults[si] || {};
+        const hasAudio = ar.ok;
+        const sText = escapeHtml(sentences[si].length > 50 ? sentences[si].substring(0, 50) + '…' : sentences[si]);
+        if (hasAudio && audioFiles[si]) {
+          const btn = el('button', undefined, '▶') as HTMLButtonElement;
+          btn.style.fontSize = '10px'; btn.style.minHeight = '20px'; btn.style.padding = '0 6px';
+          btn.addEventListener('click', () => playSingleAudio(audioFiles[si]));
+          sRow.append(btn);
+        } else {
+          sRow.append(el('span', undefined, '✗'));
+        }
+        sRow.append(el('span', undefined, sText));
+        detail.append(sRow);
+      }
+      row.append(detail);
+
+      // Toggle expand
+      hdr.addEventListener('click', () => {
+        const vis = detail.style.display === 'none';
+        detail.style.display = vis ? 'block' : 'none';
+        toggle.textContent = vis ? '▼' : '▶';
+      });
+
+      list.append(row);
+    }
+    if (items.length > 50) list.append(el('div', 'muted-note', `…还有 ${items.length - 50} 条`));
+    box.append(list);
+  }
+
+  // download JSON button
+  if (r.manifest_file) {
+    const dlBtn = el('button', 'secondary full-width', '下载 JSON 清单') as HTMLButtonElement;
+    dlBtn.addEventListener('click', () => {
+      // fetch the manifest JSON and trigger download
+      fetch('/api/dictionary/tts-result').then((resp) => resp.blob()).then((blob) => {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = 'tts_manifest.json'; a.click();
+        URL.revokeObjectURL(url);
+      });
+    });
+    box.append(dlBtn);
+  }
+
+  return box;
+}
+
+async function doTtsGenerateSelected(terms: string[]) {
+  if (!terms.length || state.ttsRunning) return;
+  state.ttsRunning = true;
+  state.tts = null;
+  render();
+  try {
+    await postJson('/api/dictionary/tts-generate-selected', {
+      terms,
+      voice: state.ttsVoice,
+      concurrency: 4,
+    });
+  } catch (e: any) {
+    state.ttsRunning = false;
+    state.tts = { ok: false, error: String(e?.message || e) };
+    render();
+  }
+}
+
+async function doTtsGenerate(perDomain?: number) {
+  if (state.ttsRunning) return;
+  state.ttsRunning = true;
+  state.tts = null;
+  render();
+  try {
+    await postJson('/api/dictionary/tts-generate', {
+      domains: state.ttsDomains.length > 0 ? state.ttsDomains : null,
+      per_domain: perDomain ?? state.ttsPerDomain,
+      voice: state.ttsVoice,
+      concurrency: 4,
+    });
+  } catch (e: any) {
+    state.ttsRunning = false;
+    state.tts = { ok: false, error: String(e?.message || e) };
+    render();
+  }
+}
+function textCorrectPanel(): HTMLElement {
+  const p = el('div', 'panel');
+  const head = el('h3');
+  head.append(document.createTextNode('文本自动纠错'));
+  if (state.textCorrectRunning) head.append(el('span', 'count', '纠错中…'));
+  if (state.textCorrect?.ok) head.append(el('span', 'count', `${state.textCorrect.diff?.length || 0} 处变化`));
+  p.append(head);
+  p.append(el('div', 'muted-note', '粘贴或上传 .txt 文本，自动识别纠错并替换，确认后可将新术语导入领域词库。'));
+
+  // input area
+  const ta = el('textarea', 'mini') as HTMLTextAreaElement;
+  ta.placeholder = '在此粘贴待纠错文本…';
+  ta.value = state.textCorrectInput;
+  ta.disabled = state.textCorrectRunning;
+  ta.addEventListener('input', () => { state.textCorrectInput = ta.value; });
+  p.append(ta);
+
+  // file upload
+  const fileInp = el('input', 'file-input') as HTMLInputElement;
+  fileInp.type = 'file';
+  fileInp.accept = '.txt,.md,.csv,.log';
+  fileInp.disabled = state.textCorrectRunning;
+  fileInp.addEventListener('change', () => {
+    const file = fileInp.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      state.textCorrectInput = (reader.result || '') as string;
+      render();
+    };
+    reader.readAsText(file);
+  });
+  p.append(fileInp);
+
+  const row = el('div', 'form-row');
+  const btn = el('button', undefined, state.textCorrectRunning ? '纠错中…' : '开始纠错') as HTMLButtonElement;
+  btn.disabled = state.textCorrectRunning || !state.textCorrectInput.trim();
+  btn.addEventListener('click', () => doTextCorrect());
+  row.append(btn);
+  p.append(row);
+
+  // diff result
+  if (state.textCorrect?.ok && state.textCorrect.diff) {
+    p.append(textCorrectDiffView(state.textCorrect));
+  } else if (state.textCorrect && !state.textCorrect.ok) {
+    p.append(el('div', 'sys-error', escapeHtml(state.textCorrect.error || '纠错失败')));
+  }
+
+  return p;
+}
+
+function textCorrectDiffView(r: JsonMap): HTMLElement {
+  const box = el('div', 'dict-result');
+  const dom = r.domain ? ` · ${escapeHtml(r.domain)}` : r.inferred_domain ? ` · 推断领域: ${escapeHtml(r.inferred_domain)}` : '';
+  const appliedCount = (r.applied_terms || []).length;
+  box.append(el('div', 'res-head', `纠错完成${dom} · 替换 ${appliedCount} 处`));
+
+  // inline diff rendering
+  const diffBox = el('div', 'tc-diff');
+  const segments = (r.diff || []) as JsonMap[];
+  for (const seg of segments) {
+    const span = el('span', `tc-${seg.kind}`);
+    if (seg.kind === 'equal') {
+      span.textContent = seg.original || '';
+    } else if (seg.kind === 'delete') {
+      span.textContent = seg.original || '';
+    } else if (seg.kind === 'insert') {
+      span.textContent = seg.corrected || '';
+    } else if (seg.kind === 'replace') {
+      const del = el('span', 'tc-del');
+      del.textContent = seg.original || '';
+      const ins = el('span', 'tc-ins');
+      ins.textContent = seg.corrected || '';
+      span.append(del, ' → ', ins);
+    }
+    diffBox.append(span);
+  }
+  box.append(diffBox);
+
+  // full corrected text preview
+  const preview = el('details', 'tc-preview');
+  const sum = el('summary', undefined, '查看完整纠正后文本');
+  const body = el('div', 'tc-preview-body');
+  body.textContent = r.corrected_text || '';
+  preview.append(sum, body);
+  box.append(preview);
+
+  // commit section: terms that can be added to dict
+  const replaceSegments = segments.filter((s: JsonMap) => s.kind === 'replace' || s.kind === 'insert');
+  const termsToCommit: JsonMap[] = [];
+  for (const s of replaceSegments) {
+    const term = s.corrected || s.term || '';
+    if (term && term.length >= 2 && term.length <= 8) {
+      // avoid duplicates
+      if (!termsToCommit.some((t) => t.term === term)) {
+        termsToCommit.push({ term, original: s.original || '', kind: s.kind });
+      }
+    }
+  }
+
+  if (termsToCommit.length > 0) {
+    const commitBox = el('div', 'tc-commit');
+    commitBox.append(el('div', 'field-label', '以下纠正后的术语可导入领域词库：'));
+
+    // select all toggle
+    const saRow = el('div', 'tc-sa');
+    const saCb = el('input') as HTMLInputElement;
+    saCb.type = 'checkbox';
+    saCb.checked = state.textCorrectSelectAll;
+    saCb.addEventListener('change', () => {
+      state.textCorrectSelectAll = saCb.checked;
+      render();
+    });
+    saRow.append(saCb, el('span', undefined, '全选 / 取消'));
+    commitBox.append(saRow);
+
+    for (const item of termsToCommit) {
+      const iRow = el('div', 'tc-commit-row');
+      const cb = el('input') as HTMLInputElement;
+      cb.type = 'checkbox';
+      cb.checked = state.textCorrectSelectAll;
+      iRow.append(cb, el('span', 'tc-orig', `「${escapeHtml(item.original)}」`), el('span', 'tc-arr', '→'), el('span', 'tc-term', escapeHtml(item.term)));
+      commitBox.append(iRow);
+    }
+
+    const commitBtn = el('button', 'secondary full-width', '将选中术语导入词库') as HTMLButtonElement;
+    commitBtn.addEventListener('click', () => {
+      const checked: JsonMap[] = [];
+      const cbs = commitBox.querySelectorAll<HTMLInputElement>('input[type=checkbox]:not(:first-child)');
+      cbs.forEach((cb, i) => { if (cb.checked && i < termsToCommit.length) checked.push(termsToCommit[i]); });
+      doTextCorrectCommit(checked);
+    });
+    commitBox.append(commitBtn);
+    box.append(commitBox);
+  } else {
+    box.append(el('div', 'muted-note', '未发现可导入的新术语。'));
+  }
+
+  return box;
+}
+
+async function doTextCorrect() {
+  const text = state.textCorrectInput.trim();
+  if (!text || state.textCorrectRunning) return;
+  state.textCorrectRunning = true;
+  state.textCorrect = null;
+  state.textCorrectSelectAll = false;
+  render();
+  try {
+    await postJson('/api/text/correct', { text, domain: null, top_k: 30 });
+  } catch (e: any) {
+    state.textCorrectRunning = false;
+    state.textCorrect = { ok: false, error: String(e?.message || e) };
+    render();
+  }
+}
+
+async function doTextCorrectCommit(items: JsonMap[]) {
+  if (!items.length) return;
+  const commitItems = items.map((item) => ({
+    term: item.term,
+    domain: state.textCorrect?.domain || state.textCorrect?.inferred_domain || '信息传输、软件和信息技术服务业',
+    source: 'text_correct_review',
+    confusable_terms: [item.original],
+  }));
+  try {
+    await postJson('/api/text/correct-commit', { items: commitItems });
+    // refresh dict stats
+    const dict = await fetchJson<JsonMap>('/api/dictionary-stats');
+    state.dict = dict;
+    state.textCorrectSelectAll = false;
+    render();
+  } catch (e: any) {
+    alert(String(e?.message || e));
+  }
+}
 function docPanel(): HTMLElement {
   const p = el('div', 'panel');
   const head = el('h3');
@@ -401,9 +896,46 @@ function domainScreen(): HTMLElement {
   search.placeholder = '搜索词 / 拼音 / 易混词';
   search.value = domainSearch;
   search.addEventListener('input', () => { domainSearch = search.value; renderDomainList(); });
-  hd.append(back, title, el('div', 'spacer'), search);
+  hd.append(back, title, el('div', 'spacer'));
+
+  // TTS selection toggle
+  const toggleBtn = el('button', 'secondary', state.domainSelectMode ? '退出选择' : '选择生成TTS') as HTMLButtonElement;
+  toggleBtn.style.fontSize = '12px';
+  toggleBtn.addEventListener('click', () => {
+    state.domainSelectMode = !state.domainSelectMode;
+    render();
+  });
+  hd.append(toggleBtn);
+  hd.append(search);
   card.append(hd);
   const body = el('div', 'screen-body');
+
+  // TTS selection toolbar
+  if (state.domainSelectMode) {
+    const toolbar = el('div', 'domain-tts-bar');
+    const n = state.ttsSelection.size;
+    const lbl = el('span', undefined, `已选 ${n} 个术语`);
+    const saBtn = el('button', 'secondary', '全选当前页') as HTMLButtonElement;
+    saBtn.style.fontSize = '11px'; saBtn.style.minHeight = '28px';
+    saBtn.addEventListener('click', () => {
+      const terms = ((state.domainData?.terms || []) as JsonMap[])
+        .filter((t: JsonMap) => !domainSearch.trim() ||
+          `${t.term} ${t.pinyin} ${(t.confusable_terms || []).join(' ')}`.toLowerCase().includes(domainSearch.trim().toLowerCase()))
+        .map((t: JsonMap) => t.term as string);
+      state.ttsSelection = new Set(terms);
+      render();
+    });
+    const genBtn = el('button', undefined, '生成TTS') as HTMLButtonElement;
+    genBtn.style.fontSize = '11px'; genBtn.style.minHeight = '28px';
+    genBtn.disabled = n === 0 || state.ttsRunning;
+    genBtn.addEventListener('click', () => {
+      const terms = Array.from(state.ttsSelection);
+      doTtsGenerateSelected(terms);
+    });
+    toolbar.append(lbl, saBtn, genBtn);
+    body.append(toolbar);
+  }
+
   const grid = el('div', 'term-grid');
   grid.id = 'domain-grid';
   body.append(grid);
@@ -432,7 +964,22 @@ function renderDomainList() {
 
 function termCard(t: JsonMap): HTMLElement {
   const c = el('div', 'term-card');
+  if (state.domainSelectMode) c.classList.add('selectable');
+
   const top = el('div', 'term-top');
+
+  if (state.domainSelectMode) {
+    const cb = el('input') as HTMLInputElement;
+    cb.type = 'checkbox';
+    cb.checked = state.ttsSelection.has(t.term);
+    cb.addEventListener('change', () => {
+      if (cb.checked) state.ttsSelection.add(t.term);
+      else state.ttsSelection.delete(t.term);
+      render();
+    });
+    top.append(cb);
+  }
+
   top.append(el('span', 'term-name', escapeHtml(t.term)));
   if (t.priority) top.append(el('span', `pill ${t.priority === 'high' ? 'pill-hi' : ''}`, t.priority));
   c.append(top);
@@ -749,6 +1296,21 @@ function connectSSE() {
       if (msg.type === 'live') { state.running = !!msg.data?.running; void refresh(); return; }
       if (msg.type === 'dictionary') { state.dictRunning = !!msg.data?.running; render(); return; }
       if (msg.type === 'dictionary_result') { state.dictResult = msg.data?.result || state.dictResult; state.dictRunning = false; void refresh(); return; }
+      if (msg.type === 'tts_generate') { state.ttsRunning = !!msg.data?.running; render(); return; }
+      if (msg.type === 'tts_ready') {
+        state.tts = msg.data?.result || null;
+        state.ttsRunning = false;
+        render();
+        return;
+      }
+      if (msg.type === 'text_correct') { state.textCorrectRunning = !!msg.data?.running; render(); return; }
+      if (msg.type === 'text_correct_ready') {
+        state.textCorrect = msg.data?.result || null;
+        state.textCorrectRunning = false;
+        state.textCorrectSelectAll = true;
+        render();
+        return;
+      }
       if (msg.type === 'proposal') { state.proposalRunning = !!msg.data?.running; render(); return; }
       if (msg.type === 'proposal_ready') {
         const p = msg.data?.proposal;

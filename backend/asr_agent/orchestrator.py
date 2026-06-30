@@ -34,6 +34,8 @@ class AsrAgentOrchestrator:
         self._event_sink: Callable[[str, dict[str, Any]], None] | None = None
         self._last_dictionary_result: dict[str, Any] | None = None
         self._last_proposal: dict[str, Any] | None = None
+        self._last_text_correct_result: dict[str, Any] | None = None
+        self._last_tts_result: dict[str, Any] | None = None
 
     # ---- lifecycle ---------------------------------------------------------
     def initialize(self, reporter: Callable[[str], None] | None = None) -> None:
@@ -120,6 +122,63 @@ class AsrAgentOrchestrator:
 
     def get_last_proposal(self) -> dict[str, Any] | None:
         return self._last_proposal
+
+    def get_last_text_correct_result(self) -> dict[str, Any] | None:
+        return self._last_text_correct_result
+
+    async def run_text_correct(self, text: str, domain: str | None = None, top_k: int = 30) -> dict[str, Any]:
+        """Run text correction with diff off-thread, deterministically."""
+        import asyncio
+
+        def _work() -> dict[str, Any]:
+            return asr_tools.correct_text_with_diff(text, domain=domain, top_k=top_k)
+
+        result = await asyncio.to_thread(_work)
+        self._last_text_correct_result = result
+        return result
+
+    async def run_text_correct_commit(self, items: list[dict[str, Any]]) -> dict[str, Any]:
+        """Commit corrections to the domain dictionary."""
+        return await self.run_commit(items)
+
+    def get_last_tts_result(self) -> dict[str, Any] | None:
+        return self._last_tts_result
+
+    async def run_tts_generate(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Run TTS generation pipeline off-thread."""
+        import asyncio
+
+        def _work() -> dict[str, Any]:
+            return asr_tools.expand_terms_to_audio(
+                domains=params.get("domains"),
+                per_domain=int(params.get("per_domain", 10)),
+                output_dir=params.get("output_dir"),
+                voice=str(params.get("voice", "zh-CN-XiaoxiaoNeural")),
+                concurrency=int(params.get("concurrency", 4)),
+            )
+
+        result = await asyncio.to_thread(_work)
+        self._last_tts_result = result
+        return result
+
+    def get_tts_voices(self) -> list[dict[str, str]]:
+        return asr_tools.list_tts_voices()
+
+    async def run_tts_generate_selected(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Run TTS generation for a specific list of terms."""
+        import asyncio
+
+        def _work() -> dict[str, Any]:
+            return asr_tools.expand_selected_terms_to_audio(
+                terms=params.get("terms", []),
+                output_dir=params.get("output_dir"),
+                voice=str(params.get("voice", "zh-CN-XiaoxiaoNeural")),
+                concurrency=int(params.get("concurrency", 4)),
+            )
+
+        result = await asyncio.to_thread(_work)
+        self._last_tts_result = result
+        return result
 
     async def run_extract(self, filename: str, content: bytes) -> dict[str, Any]:
         """Extract candidate terms from an uploaded doc and judge them (no writes)."""

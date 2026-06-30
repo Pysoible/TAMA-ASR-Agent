@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import os
 import socket
+from pathlib import Path
 from typing import Any
 
 import uvicorn
@@ -42,6 +43,27 @@ class TranscribeRequest(BaseModel):
     top_k: int | None = None
 
 
+class TextCorrectRequest(BaseModel):
+    text: str
+    domain: str | None = None
+    top_k: int = 30
+
+class TextCorrectCommitRequest(BaseModel):
+    items: list[dict[str, Any]]
+
+class TtsGenerateRequest(BaseModel):
+    domains: list[str] | None = None
+    per_domain: int = 10
+    output_dir: str | None = None
+    voice: str = "zh-CN-XiaoxiaoNeural"
+    concurrency: int = 4
+
+class TtsGenerateSelectedRequest(BaseModel):
+    terms: list[str]
+    output_dir: str | None = None
+    voice: str = "zh-CN-XiaoxiaoNeural"
+    concurrency: int = 4
+
 class CommitRequest(BaseModel):
     items: list[dict[str, Any]]
 
@@ -64,6 +86,8 @@ def create_app() -> FastAPI:
     app.state.run_task = None
     app.state.dict_task = None
     app.state.proposal_task = None
+    app.state.text_correct_task = None
+    app.state.tts_task = None
 
     @app.middleware("http")
     async def no_store_cache(request: Any, call_next: Any) -> Any:
@@ -88,6 +112,11 @@ def create_app() -> FastAPI:
                 "running": _task_running(app.state.run_task) or orchestrator.is_running(),
                 "dictionaryRunning": _task_running(app.state.dict_task),
                 "proposalRunning": _task_running(app.state.proposal_task),
+            "textCorrectRunning": _task_running(app.state.text_correct_task),
+            "textCorrectResult": orchestrator.get_last_text_correct_result(),
+            "ttsRunning": _task_running(app.state.tts_task),
+            "ttsResult": orchestrator.get_last_tts_result(),
+            "ttsVoices": orchestrator.get_tts_voices(),
             },
         }
 
@@ -196,6 +225,87 @@ def create_app() -> FastAPI:
         realtime.publish("proposal", {"running": True})
         return {"accepted": True, "filename": filename, "bootstrap": _bootstrap()}
 
+    @app.get("/api/dictionary/tts-audio")
+    async def tts_audio(file: str = "") -> Any:
+        """Serve a generated audio file from the TTS output directory."""
+        if not file:
+            raise HTTPException(status_code=400, detail="需要 file 参数")
+        tts_result_data = orchestrator.get_last_tts_result()
+        if not tts_result_data or not tts_result_data.get("ok"):
+            raise HTTPException(status_code=404, detail="没有 TTS 生成结果")
+        output_dir = tts_result_data.get("output_dir", "")
+        # Only allow paths within the output directory
+        audio_path = (Path(output_dir) / file).resolve()
+        if not str(audio_path).startswith(str(Path(output_dir).resolve())):
+            raise HTTPException(status_code=403, detail="路径非法")
+        if not audio_path.exists():
+            raise HTTPException(status_code=404, detail="音频文件不存在")
+        return FileResponse(audio_path, media_type="audio/mpeg")
+
+    @app.get("/api/dictionary/tts-result")
+    async def tts_result() -> dict[str, Any]:
+        result = orchestrator.get_last_tts_result()
+        if not result:
+            raise HTTPException(status_code=404, detail="没有 TTS 生成结果")
+        return result
+
+    @app.post("/api/text/correct")
+    async def text_correct(request: TextCorrectRequest) -> dict[str, Any]:
+        text = request.text.strip()
+        if not text:
+            raise HTTPException(status_code=400, detail="text required")
+        current = app.state.text_correct_task
+        if current is not None and not current.done():
+            raise HTTPException(status_code=409, detail="已有文本纠错任务在运行")
+        app.state.text_correct_task = asyncio.create_task(
+            _run_text_correct(orchestrator, text, request.domain, request.top_k, realtime)
+        )
+        realtime.publish("text_correct", {"running": True})
+        return {"accepted": True, "bootstrap": _bootstrap()}
+
+    @app.post("/api/text/correct-commit")
+    async def text_correct_commit(request: TextCorrectCommitRequest) -> dict[str, Any]:
+        if not request.items:
+            raise HTTPException(status_code=400, detail="没有要入库的词")
+        result = await orchestrator.run_text_correct_commit(request.items)
+        realtime.publish("live", {"running": orchestrator.is_running()})
+        return {"result": result, "bootstrap": _bootstrap()}
+
+    @app.get("/api/dictionary/tts-voices")
+    async def tts_voices() -> list[dict[str, str]]:
+        return orchestrator.get_tts_voices()
+
+    @app.post("/api/dictionary/tts-generate")
+    async def tts_generate(request: TtsGenerateRequest) -> dict[str, Any]:
+        current = app.state.tts_task
+        if current is not None and not current.done():
+            raise HTTPException(status_code=409, detail="已有 TTS 生成任务在运行")
+        params = {
+            "domains": request.domains,
+            "per_domain": request.per_domain,
+            "output_dir": request.output_dir,
+            "voice": request.voice,
+            "concurrency": request.concurrency,
+        }
+        app.state.tts_task = asyncio.create_task(_run_tts_generate(orchestrator, params, realtime))
+        realtime.publish("tts_generate", {"running": True})
+        return {"accepted": True, "bootstrap": _bootstrap()}
+
+    @app.post("/api/dictionary/tts-generate-selected")
+    async def tts_generate_selected(request: TtsGenerateSelectedRequest) -> dict[str, Any]:
+        current = app.state.tts_task
+        if current is not None and not current.done():
+            raise HTTPException(status_code=409, detail="已有 TTS 生成任务在运行")
+        params = {
+            "terms": request.terms,
+            "output_dir": request.output_dir,
+            "voice": request.voice,
+            "concurrency": request.concurrency,
+        }
+        app.state.tts_task = asyncio.create_task(_run_tts_generate(orchestrator, params, realtime))
+        realtime.publish("tts_generate", {"running": True})
+        return {"accepted": True, "bootstrap": _bootstrap()}
+
     @app.post("/api/dictionary/commit")
     async def dictionary_commit(request: CommitRequest) -> dict[str, Any]:
         if not request.items:
@@ -254,6 +364,33 @@ async def _run_extract(orchestrator: AsrAgentOrchestrator, filename: str, conten
         print(f"[extract error] {exc}", flush=True)
     finally:
         realtime.publish("proposal", {"running": False})
+
+
+async def _run_tts_generate(orchestrator: AsrAgentOrchestrator, params: dict[str, Any], realtime: RealtimeEventBroker) -> None:
+    """Run TTS generation pipeline. Supports both domain-mode and selected-terms mode."""
+    try:
+        if "terms" in params:
+            result = await orchestrator.run_tts_generate_selected(params)
+        else:
+            result = await orchestrator.run_tts_generate(params)
+        realtime.publish("tts_ready", {"result": result})
+    except Exception as exc:
+        realtime.publish("error", {"message": f"TTS 生成失败: {exc}"})
+        print(f"[tts error] {exc}", flush=True)
+    finally:
+        realtime.publish("tts_generate", {"running": False})
+
+
+async def _run_text_correct(orchestrator: AsrAgentOrchestrator, text: str, domain: str | None, top_k: int, realtime: RealtimeEventBroker) -> None:
+    """Run text correction off-thread and publish the result."""
+    try:
+        result = await orchestrator.run_text_correct(text, domain=domain, top_k=top_k)
+        realtime.publish("text_correct_ready", {"result": result})
+    except Exception as exc:
+        realtime.publish("error", {"message": f"文本纠错失败: {exc}"})
+        print(f"[text_correct error] {exc}", flush=True)
+    finally:
+        realtime.publish("text_correct", {"running": False})
 
 
 async def _run_dict_op(orchestrator: AsrAgentOrchestrator, params: dict[str, Any], realtime: RealtimeEventBroker) -> None:
