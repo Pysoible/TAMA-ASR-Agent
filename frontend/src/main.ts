@@ -39,6 +39,7 @@ const state: {
   ttsVoice: string;
   ttsDomains: string[];
   ttsSelection: Set<string>;
+  splitRatio: number;
 } = {
   parts: [], dict: null, llm: null, running: false, sending: false,
   dictResult: null, dictRunning: false, asr: null, asrResult: null, asrRunning: false,
@@ -47,6 +48,7 @@ const state: {
   textCorrect: null, textCorrectRunning: false, textCorrectInput: '', textCorrectSelectAll: false,
   tts: null, ttsRunning: false, ttsVoices: [], ttsPerDomain: 10, ttsLimitEnabled: false, ttsVoice: 'zh-CN-XiaoxiaoNeural', ttsDomains: [],
   ttsSelection: new Set(),
+  splitRatio: Number(localStorage.getItem('asr-agent-split-ratio') || 0.42),
 };
 
 const DOMAINS = ['制造行业', '公共事业与政府机构', '房产', '金融行业', '能源', '路建', '建筑', '建材', '资源与重工业', '商贸与零售行业'];
@@ -68,6 +70,9 @@ const EXAMPLES = [
   '给"路建"和"能源"领域各自动扩充几个易错词',
   '判断这些词该不该入库：坍落度、公安局、稀浆封层',
 ];
+
+const MIN_SPLIT_RATIO = 0.26;
+const MAX_SPLIT_RATIO = 0.72;
 
 const app = document.getElementById('app')!;
 
@@ -131,7 +136,12 @@ function badge(variant: string, text: string): HTMLElement {
 
 function layout(): HTMLElement {
   const wrap = el('div', 'layout');
-  wrap.append(chatCard(), rightRail());
+  wrap.style.setProperty('--left-pane-ratio', String(state.splitRatio));
+  const left = chatCard();
+  const divider = el('div', 'layout-divider');
+  divider.title = '拖动调整左右区域宽度';
+  attachSplitDrag(divider);
+  wrap.append(left, divider, rightRail());
   return wrap;
 }
 
@@ -331,6 +341,12 @@ function dictResultView(r: JsonMap): HTMLElement {
   if (!r.ok) { box.append(el('div', 'sys-error', escapeHtml(r.error || '操作失败'))); return box; }
   const tag = r.dry_run ? '（dry-run）' : '';
   box.append(el('div', 'res-head', `${r._op === 'generate' ? '自动扩充' : '入库'}${tag}：入库 ${r.n_added} · 丢弃 ${r.n_rejected} · 重复 ${r.n_dup ?? 0} · 词库 ${r.dict_size}`));
+  if (r._op === 'generate' && r.generated_per_domain) {
+    const gen = r.generated_per_domain as Record<string, number>;
+    const short = (r.shortlisted_per_domain || {}) as Record<string, number>;
+    const lines = Object.keys(gen).sort().map((name) => `${name}: 生成 ${gen[name] ?? 0} → 送审 ${short[name] ?? 0}`);
+    if (lines.length) box.append(el('div', 'muted-note', escapeHtml(lines.join(' · '))));
+  }
   const added = (r.added || []) as JsonMap[];
   if (added.length) {
     const ul = el('div', 'res-list');
@@ -414,7 +430,7 @@ function ttsPanel(): HTMLElement {
   if (state.ttsRunning) head.append(el('span', 'count', '生成中…'));
   if (state.tts?.ok) head.append(el('span', 'count', `${state.tts.audio_files_ok ?? 0} 音频 / ${state.tts.total_terms ?? 0} 术语`));
   p.append(head);
-  p.append(el('div', 'muted-note', '把领域词库中的术语扩展为自然句子，再用 TTS 合成语音，输出 JSON 汇总清单。'));
+  p.append(el('div', 'muted-note', '把领域词库中的术语扩展为自然句子，再用 TTS 合成语音。按领域限量时，会先从高分、易错词池里随机抽样。'));
 
   // domain selector
   if (state.dict?.ok) {
@@ -456,7 +472,13 @@ function ttsPanel(): HTMLElement {
   countPreview.style.marginTop = '4px';
   const updateCountPreview = () => {
     const n = expectedTtsCount();
-    countPreview.innerHTML = n > 0 ? `将生成 <b>${n}</b> 个术语的 TTS 语料` : '未选择任何领域';
+    if (n <= 0) {
+      countPreview.textContent = '未选择任何领域';
+      return;
+    }
+    countPreview.innerHTML = state.ttsLimitEnabled
+      ? `将从每个领域的高分易错词池中随机抽样，预计生成 <b>${n}</b> 个术语`
+      : `将为当前选择领域的全部词生成 TTS，预计 <b>${n}</b> 个术语`;
   };
 
   // per_domain (optional)
@@ -503,7 +525,12 @@ function ttsPanel(): HTMLElement {
     const perDomain = state.ttsLimitEnabled ? state.ttsPerDomain : 0;
     doTtsGenerate(perDomain);
   });
-  p.append(btn);
+  const allBtn = el('button', 'secondary', state.ttsRunning ? '生成中…' : '全词库生成') as HTMLButtonElement;
+  allBtn.disabled = state.ttsRunning;
+  allBtn.addEventListener('click', () => doTtsGenerateAll());
+  const actionRow = el('div', 'form-row');
+  actionRow.append(btn, allBtn);
+  p.append(actionRow);
 
   // cross-domain selection summary + generate button
   if (state.ttsSelection.size > 0) {
@@ -563,6 +590,11 @@ function ttsResultView(r: JsonMap): HTMLElement {
   const failed = (r.total_terms ?? 0) - (r.audio_files_ok ?? 0);
   const headLine = `生成完成${elapsed} · 语句 ${r.sentences_generated ?? 0} · 音频 ${r.audio_files_ok ?? 0} · 术语 ${r.total_terms ?? 0}`;
   box.append(el('div', 'res-head', headLine));
+  if (r.selection_mode === 'high_score_random_pool') {
+    box.append(el('div', 'muted-note', '本次模式：按领域从高分易错词池随机抽样'));
+  } else if (r.selection_mode === 'all_terms') {
+    box.append(el('div', 'muted-note', '本次模式：当前范围内全词库生成'));
+  }
   if (failed > 0) {
     box.append(el('div', 'muted-note', `${failed} 个音频合成失败（详见 JSON）`));
   }
@@ -695,6 +727,13 @@ async function doTtsGenerate(perDomain?: number) {
     state.tts = { ok: false, error: String(e?.message || e) };
     render();
   }
+}
+
+async function doTtsGenerateAll() {
+  if (state.ttsRunning) return;
+  const scope = state.ttsDomains.length > 0 ? `当前所选 ${state.ttsDomains.length} 个领域` : '整个词库';
+  if (!confirm(`将对${scope}中的全部术语生成 TTS，任务可能较大。继续？`)) return;
+  await doTtsGenerate(0);
 }
 function textCorrectPanel(): HTMLElement {
   const p = el('div', 'panel');
@@ -1247,7 +1286,7 @@ async function doIngest() {
 
 async function doExpand() {
   if (state.dictRunning) return;
-  if (!confirm(`将让大模型对全部 10 个领域、每个生成 ${perDomain} 个候选词并判别入库，可能耗时 1-2 分钟。继续？`)) return;
+  if (!confirm(`将对全部 10 个领域进行自动扩充：先超量生成候选，再优先保留更像 ASR 易错词的词，最后判别入库。每领域目标 ${perDomain} 个，可能耗时 1-2 分钟。继续？`)) return;
   state.dictRunning = true; render();
   try { await postJson('/api/dictionary/expand', { per_domain: perDomain, dry_run: dryRun }); }
   catch (e: any) { state.dictRunning = false; alert(String(e?.message || e)); render(); }
@@ -1300,6 +1339,11 @@ async function bootstrap() {
     state.asr = b.asrStatus || null;
     state.proposal = b.proposal || null;
     state.proposalRunning = !!b.runtime?.proposalRunning;
+    state.textCorrect = b.runtime?.textCorrectResult || null;
+    state.textCorrectRunning = !!b.runtime?.textCorrectRunning;
+    state.tts = b.runtime?.ttsResult || null;
+    state.ttsRunning = !!b.runtime?.ttsRunning;
+    state.ttsVoices = b.runtime?.ttsVoices || [];
   } catch (e) {
     state.dict = { ok: false, error: '后端未连接' };
   }
@@ -1320,6 +1364,11 @@ function connectSSE() {
         state.dictRunning = !!b.runtime?.dictionaryRunning;
         state.dictResult = b.dictionaryResult || state.dictResult;
         state.asr = b.asrStatus || state.asr;
+        state.textCorrect = b.runtime?.textCorrectResult || state.textCorrect;
+        state.textCorrectRunning = !!b.runtime?.textCorrectRunning;
+        state.tts = b.runtime?.ttsResult || state.tts;
+        state.ttsRunning = !!b.runtime?.ttsRunning;
+        state.ttsVoices = b.runtime?.ttsVoices || state.ttsVoices;
         render();
         return;
       }
@@ -1375,6 +1424,26 @@ function prettyResult(s: string): string {
   try { return JSON.stringify(JSON.parse(s), null, 2); } catch { return s; }
 }
 function autoGrow(ta: HTMLTextAreaElement) { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 160) + 'px'; }
+
+function attachSplitDrag(divider: HTMLElement) {
+  divider.addEventListener('mousedown', (event) => {
+    event.preventDefault();
+    const onMove = (moveEvent: MouseEvent) => {
+      const ratio = moveEvent.clientX / window.innerWidth;
+      state.splitRatio = Math.max(MIN_SPLIT_RATIO, Math.min(MAX_SPLIT_RATIO, Number(ratio.toFixed(3))));
+      localStorage.setItem('asr-agent-split-ratio', String(state.splitRatio));
+      const layoutNode = document.querySelector<HTMLElement>('.layout');
+      if (layoutNode) layoutNode.style.setProperty('--left-pane-ratio', String(state.splitRatio));
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      render();
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  });
+}
 
 bootstrap();
 connectSSE();

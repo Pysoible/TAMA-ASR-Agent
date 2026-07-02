@@ -22,6 +22,7 @@ import os
 import re
 import sys
 import difflib
+import random
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -667,15 +668,19 @@ def update_dictionary(args: dict[str, Any]) -> dict[str, Any]:
 
         candidates: list[str] = []
         per_domain_counts: dict[str, int] = {}
+        shortlisted_counts: dict[str, int] = {}
         errors: list[str] = []
         for dom in domains:
             try:
-                got = gen.generate(dom, existing_by_domain.get(dom, []), n=per_domain)
+                raw_target = max(per_domain * 3, 12)
+                got = gen.generate(dom, existing_by_domain.get(dom, []), n=raw_target)
             except Exception as exc:
                 errors.append(f"{dom}: {exc}")
                 continue
             per_domain_counts[dom] = len(got)
-            candidates += got
+            ranked = _rank_generated_candidates(dom, got, limit=max(per_domain * 2, per_domain))
+            shortlisted_counts[dom] = len(ranked)
+            candidates += ranked
 
         # dedup within this batch, preserve order
         seen, uniq = set(), []
@@ -686,6 +691,7 @@ def update_dictionary(args: dict[str, Any]) -> dict[str, Any]:
 
         result = _ingest(uniq, dry_run=dry_run, dic=dic)
         result["generated_per_domain"] = per_domain_counts
+        result["shortlisted_per_domain"] = shortlisted_counts
         if errors:
             result["generation_errors"] = errors
         return result
@@ -726,6 +732,48 @@ def _ingest(terms: list[str], *, dry_run: bool, dic=None) -> dict[str, Any]:
         ],
         "rejected": [{"term": t, "reason": r} for t, r in summary["rejected"]],
     }
+
+
+def _candidate_generation_features(term: str) -> dict[str, float]:
+    _ensure_importable()
+    from domain_terms import scoring  # noqa: WPS433
+
+    return scoring.explain(term)
+
+
+def _is_overly_obscure_candidate(term: str, features: dict[str, float]) -> bool:
+    rarity = float(features.get("char_rarity") or 0.0)
+    confusion = float(features.get("confusion_pinyin") or 0.0)
+    heuristic = float(features.get("heuristic_confusability") or 0.0)
+    return len(term) >= 3 and rarity >= 0.34 and confusion < 0.2 and heuristic >= 0.65
+
+
+def _generated_candidate_priority(term: str, features: dict[str, float]) -> float:
+    heuristic = float(features.get("heuristic_confusability") or 0.0)
+    confusion = float(features.get("confusion_pinyin") or 0.0)
+    rarity = float(features.get("char_rarity") or 0.0)
+    length_shape = float(features.get("length_shape") or 0.0)
+    rarity_penalty = max(0.0, rarity - 0.22) * 0.9
+    return round(0.55 * heuristic + 0.35 * confusion + 0.10 * length_shape - rarity_penalty, 4)
+
+
+def _rank_generated_candidates(domain: str, candidates: list[str], limit: int) -> list[str]:
+    del domain  # reserved for future domain-specific weighting
+    seen: set[str] = set()
+    scored: list[tuple[float, str]] = []
+    for term in candidates:
+        cleaned = term.strip()
+        if not cleaned or cleaned in seen:
+            continue
+        seen.add(cleaned)
+        features = _candidate_generation_features(cleaned)
+        if _is_overly_obscure_candidate(cleaned, features):
+            continue
+        scored.append((_generated_candidate_priority(cleaned, features), cleaned))
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    if limit <= 0:
+        return [term for _, term in scored]
+    return [term for _, term in scored[:limit]]
 
 
 # ---------------------------------------------------------------------------
@@ -1229,6 +1277,36 @@ def _batch_synthesize(tasks: list[tuple[int, int, str, str, str]], concurrency: 
     return asyncio.run(_run())
 
 
+def _term_final_score(item: dict[str, Any]) -> float:
+    return float((item.get("auto_meta") or {}).get("final_score") or 0.0)
+
+
+def _select_terms_for_tts(items: list[dict[str, Any]], per_domain: int, rng: random.Random | None = None) -> list[dict[str, Any]]:
+    if per_domain <= 0:
+        return list(items)
+
+    rng = rng or random.Random()
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for item in items:
+        grouped.setdefault(item.get("domain", ""), []).append(item)
+
+    selected: list[dict[str, Any]] = []
+    for domain in sorted(grouped):
+        domain_items = sorted(grouped[domain], key=_term_final_score, reverse=True)
+        if not domain_items:
+            continue
+        top_score = _term_final_score(domain_items[0])
+        score_floor = max(0.55, top_score - 0.12)
+        high_pool = [item for item in domain_items if _term_final_score(item) >= score_floor]
+        if len(high_pool) < per_domain:
+            high_pool = domain_items[:max(per_domain * 3, 6)]
+        take = min(per_domain, len(high_pool))
+        if take <= 0:
+            continue
+        selected.extend(rng.sample(high_pool, k=take))
+    return selected
+
+
 def expand_terms_to_audio(
     domains: list[str] | None = None,
     per_domain: int = 0,
@@ -1267,11 +1345,10 @@ def expand_terms_to_audio(
             continue
         terms_by_domain.setdefault(d, []).append(t)
 
-    # Sort by final_score descending, take top per_domain per domain (0 = all)
-    selected: list[dict[str, Any]] = []
-    for d, items in terms_by_domain.items():
-        items.sort(key=lambda x: (x.get("auto_meta") or {}).get("final_score", 0), reverse=True)
-        selected.extend(items if per_domain <= 0 else items[:per_domain])
+    all_items: list[dict[str, Any]] = []
+    for items in terms_by_domain.values():
+        all_items.extend(items)
+    selected = _select_terms_for_tts(all_items, per_domain=per_domain)
 
     if not selected:
         return {"ok": True, "total_terms": 0, "items": [], "note": "没有匹配的术语"}
@@ -1335,6 +1412,7 @@ def expand_terms_to_audio(
         "total_terms": len(items),
         "sentences_generated": total_sentence_ok,
         "audio_files_ok": total_audio_ok,
+        "selection_mode": "all_terms" if per_domain <= 0 else "high_score_random_pool",
         "output_dir": str(out),
         "voice": voice,
         "elapsed_sec": elapsed,
