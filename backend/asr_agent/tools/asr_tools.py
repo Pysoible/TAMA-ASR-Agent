@@ -1127,6 +1127,16 @@ def _generate_one_sentence(term: str, domain: str | None = None) -> str | None:
     return sentence if term in sentence else None
 
 
+def _fallback_sentences(term: str, domain: str | None = None, count: int = 3) -> list[str]:
+    domain_prefix = f"{domain}领域中，" if domain else ""
+    base = [
+        f"{domain_prefix}请重点关注{term}相关要求。",
+        f"业务办理过程中需要核对{term}信息。",
+        f"系统已新增{term}的处理说明。",
+    ]
+    return base[: max(0, count)]
+
+
 def _generate_sentences(term: str, domain: str | None = None, count: int = 3) -> list[str]:
     """Generate up to ``count`` unique sentences containing the term."""
     target = max(0, count)
@@ -1148,6 +1158,15 @@ def _generate_sentences(term: str, domain: str | None = None, count: int = 3) ->
             continue
         seen.add(normalized)
         sentences.append(normalized)
+
+    if len(sentences) < target:
+        for sentence in _fallback_sentences(term, domain, count=target):
+            if sentence in seen:
+                continue
+            seen.add(sentence)
+            sentences.append(sentence)
+            if len(sentences) >= target:
+                break
 
     return sentences
 
