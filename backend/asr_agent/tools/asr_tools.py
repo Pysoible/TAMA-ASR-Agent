@@ -1208,16 +1208,19 @@ def _batch_synthesize(tasks: list[tuple[int, int, str, str, str]], concurrency: 
 
     async def _run():
         sem = asyncio.Semaphore(concurrency)
+        indexed_tasks = [((i, si), sent, apath, voice) for i, si, sent, apath, voice in tasks]
 
         async def _one(idx: tuple[int, int], sent: str, apath: str, voice: str):
             async with sem:
                 return idx, await _synthesize_one(sent, apath, voice)
 
-        coros = [_one((i, si), sent, apath, voice) for i, si, sent, apath, voice in tasks]
+        coros = [_one(idx, sent, apath, voice) for idx, sent, apath, voice in indexed_tasks]
         results = await asyncio.gather(*coros, return_exceptions=True)
         out: dict[tuple[int, int], dict[str, Any]] = {}
-        for res in results:
+        for task, res in zip(indexed_tasks, results):
+            idx, _, _, _ = task
             if isinstance(res, BaseException):
+                out[idx] = {"ok": False, "error": str(res) or res.__class__.__name__}
                 continue
             idx, r = res
             out[idx] = r
