@@ -2,15 +2,16 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import socket
 from pathlib import Path
 from typing import Any
 
 import uvicorn
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from asr_agent.api.realtime import RealtimeEvent, RealtimeEventBroker
 from asr_agent.orchestrator import AsrAgentOrchestrator
@@ -47,6 +48,22 @@ class TextCorrectRequest(BaseModel):
     text: str
     domain: str | None = None
     top_k: int = 30
+
+
+class TamaTurnRequest(BaseModel):
+    text: str
+    session_id: str = "default"
+    speaker: str | None = None
+    domain: str | None = None
+    nbest: list[str] = Field(default_factory=list)
+    confidence: dict[str, float] = Field(default_factory=dict)
+    persist_memory: bool = True
+    interactive: bool = False
+    user_confirmed: bool = False
+    corrected_text: str | None = None
+    use_legacy_dictionary: bool = False
+    top_k: int = 30
+
 
 class TextCorrectCommitRequest(BaseModel):
     items: list[dict[str, Any]]
@@ -266,6 +283,44 @@ def create_app() -> FastAPI:
         realtime.publish("text_correct", {"running": True})
         return {"accepted": True, "bootstrap": _bootstrap()}
 
+    @app.post("/api/tama/process-turn")
+    async def tama_process_turn(request: TamaTurnRequest) -> dict[str, Any]:
+        text = request.text.strip()
+        if not text:
+            raise HTTPException(status_code=400, detail="text required")
+        params = request.model_dump()
+        params["text"] = text
+        return await orchestrator.run_tama_turn(params)
+
+    @app.post("/api/tama/process-audio")
+    async def tama_process_audio(
+        file: UploadFile = File(...),
+        session_id: str = Form("default"),
+        speaker: str | None = Form(None),
+        domain: str | None = Form(None),
+        persist_memory: bool = Form(True),
+        interactive: bool = Form(True),
+        two_pass: bool = Form(False),
+        demo_asr: bool = Form(False),
+        domain_memory: str = Form(""),
+        top_k: int = Form(30),
+    ) -> dict[str, Any]:
+        audio_path = await _save_uploaded_audio(workspace_path, file)
+        params: dict[str, Any] = {
+            "audio": str(audio_path),
+            "session_id": session_id or "default",
+            "speaker": speaker or None,
+            "domain": domain or None,
+            "persist_memory": persist_memory,
+            "interactive": interactive,
+            "two_pass": two_pass,
+            "demo_asr": demo_asr,
+            "domain_memory": _parse_domain_memory(domain_memory),
+            "top_k": top_k,
+        }
+        result = await orchestrator.run_tama_audio_turn(params)
+        return result
+
     @app.post("/api/text/correct-judge")
     async def text_correct_judge(request: TextCorrectJudgeRequest) -> dict[str, Any]:
         """Preview domain judgment for text correction terms without committing."""
@@ -427,6 +482,40 @@ def _format_exception(exc: Exception) -> str:
     except NameError:
         pass
     return str(exc) or exc.__class__.__name__
+
+
+def _parse_domain_memory(value: str) -> list[str]:
+    seen: set[str] = set()
+    terms: list[str] = []
+    for raw in re.split(r"[\n,，、;；]+", value or ""):
+        term = raw.strip()
+        key = term.lower()
+        if not term or key in seen:
+            continue
+        seen.add(key)
+        terms.append(term)
+    return terms
+
+
+async def _save_uploaded_audio(workspace_path: Path, file: UploadFile) -> Path:
+    safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", file.filename or "audio.wav").strip("._")
+    if not safe_name:
+        safe_name = "audio.wav"
+    target_dir = workspace_path / "uploads" / "tama_audio"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    stem = Path(safe_name).stem or "audio"
+    suffix = Path(safe_name).suffix or ".wav"
+    target = target_dir / safe_name
+    counter = 1
+    while target.exists():
+        target = target_dir / f"{stem}-{counter}{suffix}"
+        counter += 1
+
+    content = await file.read()
+    if not content:
+        raise HTTPException(status_code=400, detail="empty audio file")
+    target.write_bytes(content)
+    return target
 
 
 def _print_ready_urls() -> None:

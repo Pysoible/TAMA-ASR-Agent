@@ -18,6 +18,65 @@ from asr_agent.state.message_log import MessageLog
 from asr_agent.tools import asr_tools, audio_asr
 
 
+def _asr_observation_from_audio_result(asr_result: dict[str, Any]) -> dict[str, Any]:
+    """Normalize raw ASR output into the observation consumed by TAMA."""
+    text = str(
+        asr_result.get("final_text")
+        or asr_result.get("pass1_text")
+        or asr_result.get("text")
+        or ""
+    ).strip()
+    nbest = asr_result.get("nbest") or asr_result.get("alternatives") or []
+    confidence = asr_result.get("confidence") or asr_result.get("token_confidence") or {}
+    timestamps = asr_result.get("timestamps") or asr_result.get("segments") or []
+    return {
+        "text": text,
+        "pass1_text": asr_result.get("pass1_text"),
+        "nbest": nbest,
+        "confidence": confidence,
+        "timestamps": timestamps,
+        "speaker": asr_result.get("speaker"),
+        "speaker_segments": asr_result.get("speaker_segments") or asr_result.get("diarization") or [],
+        "domain": asr_result.get("domain") or asr_result.get("inferred_domain") or asr_result.get("requested_domain"),
+        "domain_candidates": asr_result.get("domain_candidates") or [],
+        "audio_path": asr_result.get("audio"),
+        "two_pass": asr_result.get("two_pass"),
+        "source": asr_result.get("source") or "asr_model",
+    }
+
+
+def _demo_asr_result(audio: str | None, domain_memory: list[str]) -> dict[str, Any]:
+    """Deterministic demo observation for machines without a live ASR model."""
+    candidates = domain_memory or ["Qwen-Audio", "LoRA"]
+    return {
+        "ok": True,
+        "source": "demo_asr_observation",
+        "audio": audio,
+        "pass1_text": "Let's try Q word audio for the baseline. Now we can apply Laura fine-tuning.",
+        "final_text": "Let's try Q word audio for the baseline. Now we can apply Laura fine-tuning.",
+        "nbest": [
+            "Let's try Qwen-Audio for the baseline. Now we can apply LoRA fine-tuning.",
+            "Let's try Q word audio for the baseline. Now we can apply Laura fine-tuning.",
+        ],
+        "confidence": {
+            "Q word audio": 0.38,
+            "Laura": 0.42,
+        },
+        "timestamps": [
+            {"text": "Q word audio", "start": 0.84, "end": 1.46, "confidence": 0.38},
+            {"text": "Laura", "start": 4.12, "end": 4.54, "confidence": 0.42},
+        ],
+        "speaker": "S1",
+        "speaker_segments": [
+            {"speaker": "S1", "start": 0.0, "end": 2.6},
+            {"speaker": "S2", "start": 2.6, "end": 5.2},
+        ],
+        "domain": "AI",
+        "domain_candidates": candidates,
+        "two_pass": False,
+    }
+
+
 class AsrAgentOrchestrator:
     """Single-session orchestrator: one Claude Code SDK runner with two MCP tools.
 
@@ -42,11 +101,7 @@ class AsrAgentOrchestrator:
         (self.workspace_path / "logs").mkdir(parents=True, exist_ok=True)
         if reporter:
             reporter(f"工作区已就绪: {self.workspace_path}")
-            stats = asr_tools.dictionary_stats()
-            if stats.get("ok"):
-                reporter(f"词库: {stats['dict_size']} 词 · {len(stats['domain_counts'])} 个领域")
-            else:
-                reporter(f"词库未就绪: {stats.get('error')}")
+            reporter("TAMA audio-first workspace ready")
 
     def set_realtime_event_sink(self, sink: Callable[[str, dict[str, Any]], None]) -> None:
         self._event_sink = sink
@@ -57,6 +112,7 @@ class AsrAgentOrchestrator:
         mcp_server = create_asr_mcp_server(
             update_dictionary=asr_tools.update_dictionary,
             recognize_and_correct=asr_tools.recognize_and_correct,
+            tama_process_turn=asr_tools.tama_process_turn,
             transcribe_audio=audio_asr.transcribe_audio,
             evaluate_asr=audio_asr.evaluate_asr,
         )
@@ -113,6 +169,74 @@ class AsrAgentOrchestrator:
         import asyncio
 
         return await asyncio.to_thread(audio_asr.transcribe_audio, params)
+
+    async def run_tama_turn(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Run one structured TAMA decision turn off-thread."""
+        import asyncio
+
+        return await asyncio.to_thread(asr_tools.tama_process_turn, params)
+
+    async def run_tama_audio_turn(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Run audio-first TAMA: audio ASR observation, then agentic decision."""
+        import asyncio
+
+        def _work() -> dict[str, Any]:
+            audio = params.get("audio") or params.get("audio_path")
+            domain_memory = list(params.get("domain_memory") or params.get("domain_candidates") or [])
+            if params.get("demo_asr"):
+                asr_result = _demo_asr_result(str(audio or ""), domain_memory)
+            else:
+                asr_result = audio_asr.transcribe_audio({
+                    "audio": audio,
+                    "two_pass": params.get("two_pass", False),
+                    "domain": params.get("domain"),
+                    "top_k": params.get("top_k"),
+                })
+            observation = _asr_observation_from_audio_result(asr_result)
+            if not asr_result.get("ok"):
+                return {
+                    "ok": False,
+                    "mode": "audio_first",
+                    "audio": params.get("audio") or params.get("audio_path"),
+                    "asr_result": asr_result,
+                    "asr_observation": observation,
+                    "error": asr_result.get("error", "ASR failed"),
+                }
+            if not observation["text"]:
+                return {
+                    "ok": False,
+                    "mode": "audio_first",
+                    "audio": asr_result.get("audio") or params.get("audio"),
+                    "asr_result": asr_result,
+                    "asr_observation": observation,
+                    "error": "ASR returned no transcript",
+                }
+
+            tama_params = {
+                "text": observation["text"],
+                "session_id": params.get("session_id") or "default",
+                "speaker": params.get("speaker") or observation.get("speaker"),
+                "domain": params.get("domain") or observation.get("domain"),
+                "domain_candidates": domain_memory or observation.get("domain_candidates") or [],
+                "nbest": observation.get("nbest") or [],
+                "confidence": observation.get("confidence") or {},
+                "persist_memory": params.get("persist_memory", True),
+                "interactive": params.get("interactive", False),
+                "user_confirmed": params.get("user_confirmed", False),
+                "top_k": params.get("top_k", 30),
+            }
+            tama_result = asr_tools.tama_process_turn(tama_params)
+            return {
+                "ok": bool(tama_result.get("ok")),
+                "mode": "audio_first",
+                "audio": asr_result.get("audio") or params.get("audio"),
+                "asr_result": asr_result,
+                "asr_observation": observation,
+                "tama_result": tama_result,
+                "final_text": tama_result.get("final_text") or observation["text"],
+            }
+
+        return await asyncio.to_thread(_work)
 
     def get_last_dictionary_result(self) -> dict[str, Any] | None:
         return self._last_dictionary_result

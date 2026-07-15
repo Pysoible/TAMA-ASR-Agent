@@ -27,6 +27,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from asr_agent.tools import tama
+
 # GB/T 4754-2017 国民经济行业分类 —— 20 个门类（标准顶层类目）。
 # 新领域必须从「现有领域 + 这 20 个标准门类」里取，保证与词库既有分类口径一致。
 GB_T_4754_SECTIONS = [
@@ -68,6 +70,15 @@ _DOMAIN_ALIASES = {
     "环境": "水利、环境和公共设施管理业", "科研": "科学研究和技术服务业",
     "文化": "文化、体育和娱乐业", "体育": "文化、体育和娱乐业", "娱乐": "文化、体育和娱乐业",
     "传媒": "文化、体育和娱乐业",
+}
+
+_DOMAIN_TEXT_CUES = {
+    "信息传输、软件和信息技术服务业": [
+        "模型", "大模型", "智能体", "算法", "ai", "agent", "千问", "通义", "推理", "训练", "算力", "代码",
+    ],
+    "商贸与零售行业": [
+        "企微", "导购", "团购", "云店", "小程序", "私域", "门店", "零售", "货盘", "分销",
+    ],
 }
 
 
@@ -748,6 +759,20 @@ def _is_overly_obscure_candidate(term: str, features: dict[str, float]) -> bool:
     return len(term) >= 3 and rarity >= 0.34 and confusion < 0.2 and heuristic >= 0.65
 
 
+def _has_strong_confusion_signal(term: str, features: dict[str, float]) -> bool:
+    heuristic = float(features.get("heuristic_confusability") or 0.0)
+    confusion = float(features.get("confusion_pinyin") or 0.0)
+    rarity = float(features.get("char_rarity") or 0.0)
+    length_shape = float(features.get("length_shape") or 0.0)
+    if confusion >= 0.26:
+        return True
+    if heuristic >= 0.78 and rarity <= 0.18:
+        return True
+    if len(term) <= 3 and heuristic >= 0.74 and confusion >= 0.18 and length_shape >= 0.8:
+        return True
+    return False
+
+
 def _generated_candidate_priority(term: str, features: dict[str, float]) -> float:
     heuristic = float(features.get("heuristic_confusability") or 0.0)
     confusion = float(features.get("confusion_pinyin") or 0.0)
@@ -768,6 +793,8 @@ def _rank_generated_candidates(domain: str, candidates: list[str], limit: int) -
         seen.add(cleaned)
         features = _candidate_generation_features(cleaned)
         if _is_overly_obscure_candidate(cleaned, features):
+            continue
+        if not _has_strong_confusion_signal(cleaned, features):
             continue
         scored.append((_generated_candidate_priority(cleaned, features), cleaned))
     scored.sort(key=lambda item: (-item[0], item[1]))
@@ -810,6 +837,7 @@ def recognize_and_correct(args: dict[str, Any]) -> dict[str, Any]:
     # domain from an unfiltered pass and re-retrieve filtered (tighter, less
     # over-biasing), falling back to unfiltered when the filter starves recall.
     inferred_domain = None
+    soft_domain_hint = requested_domain or _infer_text_domain_hint(text)
     used_domain = requested_domain
     try:
         if requested_domain:
@@ -834,7 +862,7 @@ def recognize_and_correct(args: dict[str, Any]) -> dict[str, Any]:
         "input_text": text,
         "requested_domain": requested_domain,
         "inferred_domain": inferred_domain,
-        "domain": used_domain,
+        "domain": used_domain or soft_domain_hint,
         "top_k": top_k,
         "retrieved": retrieved,
     }
@@ -847,8 +875,7 @@ def recognize_and_correct(args: dict[str, Any]) -> dict[str, Any]:
         return out
 
     try:
-        corrected = _llm_correct(text, retrieved, used_domain)
-        corrected = _constrain_correction_to_retrieved(text, corrected, retrieved)
+        corrected, correction_source = _resolve_correction(text, retrieved, used_domain or soft_domain_hint)
     except Exception as exc:
         out["corrected_text"] = text
         out["correction_error"] = str(exc)
@@ -858,6 +885,185 @@ def recognize_and_correct(args: dict[str, Any]) -> dict[str, Any]:
     applied = [t for t in retrieved if t in corrected and t not in text]
     out["corrected_text"] = corrected
     out["applied_terms"] = applied
+    out["correction_source"] = correction_source
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Tool 3: tama_process_turn
+# ---------------------------------------------------------------------------
+def _retrieve_domain_candidates(
+    *,
+    text: str,
+    requested_domain: str | None,
+    auto_domain: bool,
+    top_k: int,
+) -> tuple[list[str], str | None, str | None, str | None]:
+    _ensure_importable()
+    from domain_terms import config  # noqa: WPS433
+
+    retriever = _retriever(str(config.DICT_PATH))
+    inferred_domain = None
+    soft_domain_hint = requested_domain or _infer_text_domain_hint(text)
+    used_domain = requested_domain
+    if requested_domain:
+        retrieved = retriever.retrieve(text, domain_label=requested_domain, k=top_k)
+    elif auto_domain:
+        inferred_domain, raw = _infer_domain(retriever, text, top_k)
+        if inferred_domain:
+            filtered = retriever.retrieve(text, domain_label=inferred_domain, k=top_k)
+            if len(filtered) >= max(3, top_k // 4):
+                retrieved, used_domain = filtered, inferred_domain
+            else:
+                retrieved, inferred_domain = raw[:top_k], None
+        else:
+            retrieved = raw[:top_k]
+    else:
+        retrieved = retriever.retrieve(text, domain_label=None, k=top_k)
+    return retrieved, requested_domain, inferred_domain, used_domain or soft_domain_hint
+
+
+_NBEST_DOMAIN_STOPWORDS = {
+    "a", "an", "and", "are", "as", "at", "for", "from", "in", "is", "it", "of", "on",
+    "or", "that", "the", "this", "to", "use", "used", "we", "will", "with",
+}
+
+
+def _derive_domain_candidates_from_asr_context(
+    *,
+    text: str,
+    nbest: list[str],
+    top_k: int,
+) -> list[str]:
+    """Use ASR alternatives as weak domain hints when the lexicon has no hit."""
+    if not nbest:
+        return []
+
+    current_tokens = {token.lower() for token in re.findall(r"[A-Za-z][A-Za-z0-9+.-]*", text)}
+    candidates: list[str] = []
+    seen: set[str] = set()
+    for alt in nbest:
+        for token in re.findall(r"[A-Za-z][A-Za-z0-9+]*(?:[-.][A-Za-z0-9+]+)*", alt):
+            norm = token.lower()
+            if norm in seen or norm in current_tokens or norm in _NBEST_DOMAIN_STOPWORDS:
+                continue
+            has_domain_shape = (
+                "-" in token
+                or "+" in token
+                or any(char.isdigit() for char in token)
+                or (any(char.isupper() for char in token[1:]) and any(char.islower() for char in token))
+                or token.isupper()
+            )
+            if not has_domain_shape:
+                continue
+            seen.add(norm)
+            candidates.append(token)
+            if len(candidates) >= max(1, top_k):
+                return candidates
+    return candidates
+
+
+def tama_process_turn(args: dict[str, Any]) -> dict[str, Any]:
+    """Run the paper-facing TAMA decision process for one long-form ASR turn.
+
+    TAMA does not use the legacy domain dictionary by default. Domain evidence
+    comes from explicit TAMA candidates, ASR alternatives, temporal memory, or an
+    explicit legacy opt-in for compatibility demos.
+    """
+    text = (args.get("text") or "").strip()
+    if not text:
+        return {"ok": False, "error": "需要当前 ASR 转写文本 text"}
+
+    session_id = str(args.get("session_id") or "default")
+    speaker = args.get("speaker") or None
+    requested_domain = args.get("domain") or None
+    auto_domain = bool(args.get("auto_domain", True))
+    top_k = int(args.get("top_k", 30))
+    mode = (args.get("mode") or "correct").strip().lower()
+    do_correct = mode != "retrieve_only"
+    persist_memory = bool(args.get("persist_memory", True))
+    interactive = bool(args.get("interactive", False))
+    user_confirmed = bool(args.get("user_confirmed", False))
+    use_legacy_dictionary = bool(args.get("use_legacy_dictionary", False))
+
+    nbest = list(args.get("nbest") or [])
+    retrieved = list(args.get("domain_candidates") or [])
+    domain_candidate_source = "provided" if retrieved else "none"
+    inferred_domain = None
+    used_domain = requested_domain or _infer_text_domain_hint(text)
+    retrieval_error = None
+    if not retrieved and use_legacy_dictionary:
+        try:
+            retrieved, requested_domain, inferred_domain, used_domain = _retrieve_domain_candidates(
+                text=text,
+                requested_domain=requested_domain,
+                auto_domain=auto_domain,
+                top_k=top_k,
+            )
+            if retrieved:
+                domain_candidate_source = "legacy_dictionary"
+        except Exception as exc:
+            retrieval_error = str(exc)
+    if not retrieved:
+        retrieved = _derive_domain_candidates_from_asr_context(
+            text=text,
+            nbest=nbest,
+            top_k=top_k,
+        )
+        if retrieved:
+            domain_candidate_source = "asr_context_fallback"
+
+    common = {
+        "text": text,
+        "memory_items": args.get("memory_items") or [],
+        "domain_candidates": retrieved,
+        "nbest": nbest,
+        "confidence": args.get("confidence") or {},
+        "speaker": speaker,
+        "domain": used_domain,
+        "session_id": session_id,
+        "interactive": interactive,
+        "user_confirmed": user_confirmed,
+        "top_k": min(max(1, top_k), 12),
+    }
+    preview = tama.run_decision_process(**common, persist_memory=False)
+    action_names = {item.get("action") for item in preview.get("actions", [])}
+
+    corrected = str(args.get("corrected_text") or text)
+    correction_source = "provided" if args.get("corrected_text") else "unchanged"
+    correction_error = None
+    if do_correct and "CORRECT" in action_names and retrieved and not args.get("corrected_text"):
+        try:
+            corrected, correction_source = _resolve_correction(text, retrieved[:top_k], used_domain)
+        except Exception as exc:
+            correction_error = str(exc)
+            corrected = text
+            correction_source = "error"
+
+    decision_result = tama.run_decision_process(
+        **common,
+        persist_memory=persist_memory,
+        corrected_text=corrected,
+    )
+    applied = [term for term in retrieved if term in corrected and term not in text]
+    out: dict[str, Any] = {
+        "ok": True,
+        "input_text": text,
+        "corrected_text": corrected,
+        "final_text": corrected,
+        "requested_domain": requested_domain,
+        "inferred_domain": inferred_domain,
+        "domain": used_domain,
+        "top_k": top_k,
+        "retrieved": retrieved,
+        "domain_candidate_source": domain_candidate_source,
+        "applied_terms": applied,
+        "correction_source": correction_source,
+        "retrieval_error": retrieval_error,
+    }
+    if correction_error:
+        out["correction_error"] = correction_error
+    out.update(decision_result)
     return out
 def correct_text_with_diff(text: str, domain: str | None = None, top_k: int = 30) -> dict[str, Any]:
     """Run correction and return a structured diff so the frontend can render changes.
@@ -942,7 +1148,7 @@ def _merge_adjacent_chinese(segments: list[dict[str, Any]]) -> list[dict[str, An
     for i, seg in enumerate(segments):
         if seg["kind"] == "replace" and i + 1 < len(segments) and segments[i + 1]["kind"] == "equal":
             nxt = segments[i + 1]
-            if nxt["original"]:
+            if len(seg["original"]) == 1 and len(seg["corrected"]) == 1 and nxt["original"]:
                 first_orig = nxt["original"][0]
                 first_corr = nxt["corrected"][0]
                 if '\u4e00' <= first_orig <= '\u9fff' and first_orig == first_corr:
@@ -986,14 +1192,44 @@ def _infer_domain(retriever, text: str, k: int) -> tuple[str | None, list[str]]:
     for _syl, canon, _w, dom in retriever.index:
         if dom:
             term_to_domain.setdefault(canon, dom)
-    counts = Counter(term_to_domain[t] for t in raw if t in term_to_domain)
-    if not counts:
+    weighted = Counter()
+    for idx, term in enumerate(raw):
+        dom = term_to_domain.get(term)
+        if dom:
+            weighted[dom] += 1.0 / (idx + 1)
+    lowered = text.lower()
+    cue_hits_by_domain: dict[str, int] = {}
+    for dom, cues in _DOMAIN_TEXT_CUES.items():
+        hits = sum(1 for cue in cues if cue and cue in lowered)
+        if hits:
+            cue_hits_by_domain[dom] = hits
+            weighted[dom] += 0.85 * hits
+    if not weighted:
         return None, raw
-    domain, n = counts.most_common(1)[0]
-    # require a real plurality so we don't over-filter on a coincidental hit
-    if n >= 2 and n >= 0.34 * len(raw):
+    ordered = weighted.most_common(2)
+    domain, score = ordered[0]
+    runner_up = ordered[1][1] if len(ordered) > 1 else 0.0
+    share = score / max(sum(weighted.values()), 1e-6)
+    lead_ratio = score / max(runner_up, 1e-6)
+    cue_hits = cue_hits_by_domain.get(domain, 0)
+    # Require a stronger lead before we hard-filter retrieval by domain.
+    if len(raw) >= 3 and share >= 0.68 and lead_ratio >= 1.8:
+        return domain, raw
+    if cue_hits > 0 and score > runner_up and share >= 0.52:
         return domain, raw
     return None, raw
+
+
+def _infer_text_domain_hint(text: str) -> str | None:
+    lowered = (text or "").lower()
+    best_domain = None
+    best_hits = 0
+    for dom, cues in _DOMAIN_TEXT_CUES.items():
+        hits = sum(1 for cue in cues if cue and cue in lowered)
+        if hits > best_hits:
+            best_domain = dom
+            best_hits = hits
+    return best_domain if best_hits > 0 else None
 
 
 _CORRECT_SYSTEM = (
@@ -1021,9 +1257,32 @@ def _build_correct_prompt(text: str, terms: list[str], domain: str | None = None
         "下面是一段语音识别的初步转写结果，其中可能有同音/近音导致的错字。\n"
         f"{domain_line}"
         f"{term_block}"
-        "请修正所有明显错字，只输出修正后的完整文本，不要任何说明。\n\n"
+        "请修正所有明显错字。候选术语只作参考；如果候选词和整句语义不合，就不要硬套。"
+        "不要把“的、了、还、也、和、在”等正常功能词一起并入纠错片段。\n\n"
         f"初步转写：{text}"
     )
+
+
+def _resolve_correction(text: str, retrieved: list[str], domain: str | None = None) -> tuple[str, str]:
+    """Prefer the model's own judgment, then fall back to dictionary-guided correction."""
+    freeform = _llm_correct(text, [], domain)
+    freeform = _constrain_correction_to_retrieved(text, freeform, [])
+    if freeform != text:
+        return freeform, "model_first"
+
+    if domain:
+        semantic_retry = _llm_correct_semantic(text, domain)
+        semantic_retry = _constrain_correction_to_retrieved(text, semantic_retry, [])
+        if semantic_retry != text:
+            return semantic_retry, "semantic_retry"
+
+    if retrieved:
+        hinted = _llm_correct(text, retrieved, domain)
+        hinted = _constrain_correction_to_retrieved(text, hinted, retrieved)
+        if hinted != text:
+            return hinted, "dictionary_hint"
+
+    return text, "unchanged"
 
 
 def _llm_correct(text: str, terms: list[str], domain: str | None = None) -> str:
@@ -1035,6 +1294,26 @@ def _llm_correct(text: str, terms: list[str], domain: str | None = None) -> str:
     ]
     reply = llm_client.chat(messages, max_tokens=1500, temperature=0.0)
     # The model is told to output only the text; strip stray fences/quotes.
+    cleaned = reply.strip().strip("`").strip()
+    return cleaned or text
+
+
+def _llm_correct_semantic(text: str, domain: str | None = None) -> str:
+    from domain_terms import llm_client  # noqa: WPS433
+
+    domain_line = f"该段明确属于「{domain}」领域。\n" if domain else ""
+    prompt = (
+        "下面是一段语音识别初稿，里面可能把产品名、模型名、品牌名或专业概念听成了发音相近但语义不通的普通词。\n"
+        f"{domain_line}"
+        "请优先依据整句语义做纠错：如果某个词在上下文里明显突兀，而另一个发音相近的领域术语/产品名更自然，"
+        "即使它不在任何候选词库里，也可以直接改成那个更合理的词。不要增加新信息，不要改动正常功能词。\n\n"
+        f"初步转写：{text}"
+    )
+    messages = [
+        {"role": "system", "content": _CORRECT_SYSTEM},
+        {"role": "user", "content": prompt},
+    ]
+    reply = llm_client.chat(messages, max_tokens=1500, temperature=0.0)
     cleaned = reply.strip().strip("`").strip()
     return cleaned or text
 

@@ -91,3 +91,19 @@ def test_rank_generated_candidates_filters_overly_obscure_terms(monkeypatch) -> 
     ranked = asr_tools._rank_generated_candidates("路建", ["窨井盖", "稀浆封层", "坍落度"], limit=3)
 
     assert ranked == ["稀浆封层", "坍落度"]
+
+
+def test_rank_generated_candidates_rejects_low_confusion_niche_terms(monkeypatch) -> None:
+    monkeypatch.setattr(
+        asr_tools,
+        "_candidate_generation_features",
+        lambda term: {
+            "檩条": {"heuristic_confusability": 0.66, "confusion_pinyin": 0.05, "char_rarity": 0.24, "length_shape": 1.0},
+            "吨构机": {"heuristic_confusability": 0.82, "confusion_pinyin": 0.41, "char_rarity": 0.08, "length_shape": 1.0},
+            "坍落度": {"heuristic_confusability": 0.76, "confusion_pinyin": 0.32, "char_rarity": 0.1, "length_shape": 0.8},
+        }[term],
+    )
+
+    ranked = asr_tools._rank_generated_candidates("建筑", ["檩条", "吨构机", "坍落度"], limit=3)
+
+    assert ranked == ["吨构机", "坍落度"]

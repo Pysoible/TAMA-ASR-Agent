@@ -6,6 +6,193 @@ import { apiUrl, fetchJson, postJson, postForm, type JsonMap } from './api';
 marked.setOptions({ breaks: true, gfm: true });
 
 type Part = JsonMap;
+type UiLanguage = 'zh' | 'en';
+
+const UI_LANGUAGE_KEY = 'asr-agent-ui-language';
+let uiLanguage: UiLanguage = localStorage.getItem(UI_LANGUAGE_KEY) === 'zh' ? 'zh' : 'en';
+
+const I18N = {
+  en: {
+    workspace: 'TAMA Workspace',
+    legacyTools: 'Legacy Tools',
+    longForm: 'LONG-FORM SPOKEN INTERACTION',
+    workspaceTitle: 'Temporal ASR Decision Workspace',
+    workspaceSubtitle: 'Track uncertainty, retrieve temporal evidence, and update memory conservatively across turns.',
+    liveSession: 'LIVE SESSION',
+    session: 'SESSION',
+    turns: 'TURNS',
+    policy: 'POLICY',
+    conservative: 'CONSERVATIVE',
+    observe: 'Observe',
+    retrieve: 'Retrieve',
+    decide: 'Decide',
+    writeBack: 'Write back',
+    stream: 'STREAM 01',
+    textMode: 'TEXT MODE',
+    monitoring: 'MONITORING',
+    analyzing: 'ANALYZING',
+    currentTurn: 'Current turn',
+    asrObservation: 'ASR observation',
+    audioFirstInput: 'Raw audio input',
+    audioFirstBody: 'Upload audio first. The ASR model produces transcript, alternatives, confidence, and evidence for TAMA.',
+    demoAsrObservation: 'Demo ASR observation',
+    demoAsrBody: 'Use a labeled demo observation when the live ASR model is unavailable.',
+    domainMemoryInput: 'TAMA domain memory',
+    domainMemoryPlaceholder: 'One term per line, e.g. Qwen-Audio\\nLoRA',
+    debugOverrideOnly: 'Debug override only',
+    developerTools: 'Developer tools',
+    chooseAudio: 'Choose audio',
+    noAudioSelected: 'No audio selected',
+    runAudioTama: 'Run ASR + TAMA',
+    advancedOverride: 'Advanced text override',
+    hideAdvanced: 'Hide override',
+    asrGenerated: 'ASR-generated observation',
+    modelTranscript: 'Model transcript',
+    audioGrounded: 'audio grounded',
+    autoContext: 'Automatic interaction context',
+    useAutomatic: 'Use automatic',
+    override: 'Override',
+    sessionAuto: 'Session',
+    speakerAuto: 'Speaker',
+    domainAuto: 'Domain',
+    persistent: 'persistent',
+    needsAudio: 'needs audio',
+    automatic: 'automatic',
+    unavailableTextMode: 'Unavailable in text mode',
+    inferOnRun: 'Infer on run',
+    sessionOverride: 'Session override',
+    speakerOverride: 'Speaker override',
+    domainOverride: 'Domain override',
+    asrTranscript: 'ASR 1-best transcript',
+    transcriptPlaceholder: 'Paste the current ASR hypothesis',
+    nbest: 'N-best alternatives · one per line',
+    lowConfidence: 'Low-confidence span',
+    confidence: 'Confidence',
+    runDecision: 'Run agentic decision',
+    processing: 'Processing turn...',
+    timeline: 'SESSION TIMELINE',
+    noPriorTurns: 'No prior turns in this browser session',
+    decisionEngine: 'Agent decision engine',
+    toolPolicy: 'Tool-grounded policy',
+    noDecision: 'No decision yet',
+    noDecisionBody: 'Run a turn to inspect suspicious spans, retrieved evidence, and policy actions.',
+    finalTranscript: 'FINAL TRANSCRIPT',
+    noSuspiciousSpan: 'No suspicious span',
+    keptTurn: 'The policy kept this turn without evidence review.',
+    fourStreams: 'Four evidence streams',
+    jointPolicy: 'Joint evidence policy',
+    streamAvailable: 'available',
+    streamMissing: 'missing',
+    audioEvidence: 'Audio evidence',
+    asrUncertainty: 'ASR uncertainty',
+    domainKnowledge: 'Domain knowledge',
+    coverage: 'coverage',
+    temporalMemory: 'Temporal memory',
+    selectiveWrite: 'Selective read & conservative write',
+    speakerMemory: 'Speaker memory',
+    speakerMemorySub: 'Pronunciation habits',
+    sessionMemory: 'Session memory',
+    sessionMemorySub: 'Repeated entities',
+    domainLexicon: 'TAMA domain memory',
+    domainLexiconSub: 'Session terms & ASR candidates',
+    correctionMemory: 'Correction memory',
+    correctionMemorySub: 'Confirmed or tentative fixes',
+    noActiveMemory: 'No active memory',
+    memoryWriteBack: 'Memory write-back',
+  },
+  zh: {
+    workspace: 'TAMA 工作台',
+    legacyTools: '旧版工具',
+    longForm: '长语音交互',
+    workspaceTitle: '时序 ASR 决策工作台',
+    workspaceSubtitle: '跟踪不确定性，检索时序证据，并在多轮语音中保守更新记忆。',
+    liveSession: '实时会话',
+    session: '会话',
+    turns: '轮次',
+    policy: '策略',
+    conservative: '保守',
+    observe: '观察',
+    retrieve: '检索',
+    decide: '决策',
+    writeBack: '写回',
+    stream: '音频流 01',
+    textMode: '文本模式',
+    monitoring: '监控中',
+    analyzing: '分析中',
+    currentTurn: '当前轮次',
+    asrObservation: 'ASR 观测',
+    audioFirstInput: '原始音频输入',
+    audioFirstBody: '先上传音频，由 ASR 模型自动产生转写、候选、置信度和音频证据，再交给 TAMA。',
+    demoAsrObservation: 'Demo ASR observation',
+    demoAsrBody: '真实 ASR 不可用时，使用明确标注的演示观测。',
+    domainMemoryInput: 'TAMA 领域记忆',
+    domainMemoryPlaceholder: '每行一个术语，例如 Qwen-Audio\\nLoRA',
+    debugOverrideOnly: 'Debug override only',
+    developerTools: '开发者工具',
+    chooseAudio: '选择音频',
+    noAudioSelected: '尚未选择音频',
+    runAudioTama: '运行 ASR + TAMA',
+    advancedOverride: '高级文本覆盖',
+    hideAdvanced: '收起覆盖',
+    asrGenerated: 'ASR 自动生成的观测',
+    modelTranscript: '模型转写',
+    audioGrounded: '音频驱动',
+    autoContext: '自动交互上下文',
+    useAutomatic: '使用自动',
+    override: '手动覆盖',
+    sessionAuto: '会话',
+    speakerAuto: '说话人',
+    domainAuto: '领域',
+    persistent: '持久化',
+    needsAudio: '需要音频',
+    automatic: '自动',
+    unavailableTextMode: '文本模式不可识别',
+    inferOnRun: '运行时推断',
+    sessionOverride: '会话覆盖',
+    speakerOverride: '说话人覆盖',
+    domainOverride: '领域覆盖',
+    asrTranscript: 'ASR 1-best 转写',
+    transcriptPlaceholder: '粘贴当前 ASR 识别结果',
+    nbest: 'N-best 候选 · 每行一个',
+    lowConfidence: '低置信片段',
+    confidence: '置信度',
+    runDecision: '运行 Agent 决策',
+    processing: '处理中...',
+    timeline: '会话时间线',
+    noPriorTurns: '当前浏览器会话暂无历史轮次',
+    decisionEngine: 'Agent 决策引擎',
+    toolPolicy: '工具证据驱动策略',
+    noDecision: '还没有决策',
+    noDecisionBody: '运行一轮后查看可疑片段、检索证据和策略动作。',
+    finalTranscript: '最终转写',
+    noSuspiciousSpan: '没有可疑片段',
+    keptTurn: '策略保持本轮结果，未触发证据审查。',
+    fourStreams: '四路证据',
+    jointPolicy: '联合证据策略',
+    streamAvailable: '可用',
+    streamMissing: '缺失',
+    audioEvidence: '音频证据',
+    asrUncertainty: 'ASR 不确定性',
+    domainKnowledge: '领域知识',
+    coverage: '覆盖度',
+    temporalMemory: '时序记忆',
+    selectiveWrite: '选择性读取与保守写入',
+    speakerMemory: '说话人记忆',
+    speakerMemorySub: '发音习惯',
+    sessionMemory: '会话记忆',
+    sessionMemorySub: '重复实体',
+    domainLexicon: 'TAMA 领域记忆',
+    domainLexiconSub: '会话术语与 ASR 候选',
+    correctionMemory: '纠错记忆',
+    correctionMemorySub: '已确认或暂存修正',
+    noActiveMemory: '暂无活跃记忆',
+    memoryWriteBack: '记忆写回',
+  },
+} satisfies Record<UiLanguage, Record<string, string>>;
+
+function t(key: keyof typeof I18N.en): string {
+  return I18N[uiLanguage][key] || I18N.en[key];
+}
 
 const state: {
   parts: Part[];
@@ -18,7 +205,7 @@ const state: {
   asr: JsonMap | null;
   asrResult: JsonMap | null;
   asrRunning: boolean;
-  view: 'chat' | 'domain' | 'review';
+  view: 'tama' | 'chat' | 'domain' | 'review';
   domainData: JsonMap | null;
   domainLoading: boolean;
   domainSelectMode: boolean;
@@ -31,6 +218,9 @@ const state: {
   textCorrectRunning: boolean;
   textCorrectInput: string;
   textCorrectSelectAll: boolean;
+  tamaResult: JsonMap | null;
+  tamaRunning: boolean;
+  tamaTurns: JsonMap[];
   tts: JsonMap | null;
   ttsRunning: boolean;
   ttsVoices: JsonMap[];
@@ -43,9 +233,10 @@ const state: {
 } = {
   parts: [], dict: null, llm: null, running: false, sending: false,
   dictResult: null, dictRunning: false, asr: null, asrResult: null, asrRunning: false,
-  view: 'chat', domainData: null, domainLoading: false, domainSelectMode: false,
+  view: 'tama', domainData: null, domainLoading: false, domainSelectMode: false,
   proposal: null, proposalRunning: false, selection: new Set(), manual: [], commitResult: null,
   textCorrect: null, textCorrectRunning: false, textCorrectInput: '', textCorrectSelectAll: false,
+  tamaResult: null, tamaRunning: false, tamaTurns: [],
   tts: null, ttsRunning: false, ttsVoices: [], ttsPerDomain: 10, ttsLimitEnabled: false, ttsVoice: 'zh-CN-XiaoxiaoNeural', ttsDomains: [],
   ttsSelection: new Set(),
   splitRatio: Number(localStorage.getItem('asr-agent-split-ratio') || 0.42),
@@ -63,6 +254,20 @@ let audioTwoPass = true;
 let domainSearch = '';
 let manualTerm = '';
 let manualDomain = DOMAINS[0];
+let tamaText = 'Right, we will use Laura for efficient training.';
+let tamaSession = localStorage.getItem('tama-session-id') || `tama-${crypto.randomUUID().slice(0, 8)}`;
+localStorage.setItem('tama-session-id', tamaSession);
+let tamaSpeaker = '';
+let tamaDomain = '';
+let tamaContextOverride = false;
+let tamaAudioFile: File | null = null;
+let tamaAdvancedOverride = false;
+let tamaDemoAsr = false;
+let tamaShowLegacyTools = false;
+let tamaDomainMemory = 'Qwen-Audio\nLoRA';
+let tamaNbest = '';
+let tamaConfidenceSpan = '';
+let tamaConfidence = 0.5;
 
 const EXAMPLES = [
   '现在词库有多大？各领域分布如何？',
@@ -89,6 +294,8 @@ function render() {
     app.append(domainScreen());
   } else if (state.view === 'review') {
     app.append(reviewScreen());
+  } else if (state.view === 'tama') {
+    app.append(tamaWorkspace());
   } else {
     app.append(layout());
     const stream = document.querySelector<HTMLElement>('.chat-stream');
@@ -112,12 +319,32 @@ function el(tag: string, cls?: string, html?: string): HTMLElement {
 function topbar(): HTMLElement {
   const bar = el('div', 'topbar');
   const brand = el('div', 'brand');
-  brand.append(el('h1', undefined, '领域语音识别纠错助手'), el('span', undefined, 'ASR Domain-Term Agent · Claude Code SDK'));
-  bar.append(brand, el('div', 'spacer'));
+  brand.append(el('h1', undefined, 'TAMA'), el('span', undefined, 'Time-Aware Memory-Augmented ASR Agent'));
+  bar.append(brand);
 
-  if (state.dict?.ok) {
+  const nav = el('div', 'topnav');
+  const workspace = el('button', state.view === 'tama' ? 'active' : '', t('workspace')) as HTMLButtonElement;
+  workspace.addEventListener('click', () => { state.view = 'tama'; render(); });
+  nav.append(workspace);
+  if (tamaShowLegacyTools || state.view !== 'tama') {
+    const tools = el('button', state.view !== 'tama' ? 'active' : '', t('legacyTools')) as HTMLButtonElement;
+    tools.addEventListener('click', () => { state.view = 'chat'; render(); });
+    nav.append(tools);
+  }
+  bar.append(nav, el('div', 'spacer'));
+  bar.append(languageToggle());
+  if (state.view === 'tama') {
+    const dev = el('button', 'developer-toggle', t('developerTools')) as HTMLButtonElement;
+    dev.addEventListener('click', () => {
+      tamaShowLegacyTools = !tamaShowLegacyTools;
+      render();
+    });
+    bar.append(dev);
+  }
+
+  if (state.view !== 'tama' && state.dict?.ok) {
     bar.append(badge('accent', `词库 ${state.dict.dict_size} 词`));
-  } else if (state.dict) {
+  } else if (state.view !== 'tama' && state.dict) {
     bar.append(badge('', '词库未就绪'));
   }
   const mode = state.llm?.authMode === 'manual' ? (state.llm?.model || 'manual') : 'Claude SDK 登录态';
@@ -130,8 +357,461 @@ function topbar(): HTMLElement {
   return bar;
 }
 
+function languageToggle(): HTMLElement {
+  const toggle = el('div', 'language-toggle');
+  const zh = el('button', uiLanguage === 'zh' ? 'active' : '', '中文') as HTMLButtonElement;
+  const en = el('button', uiLanguage === 'en' ? 'active' : '', 'EN') as HTMLButtonElement;
+  zh.addEventListener('click', () => setUiLanguage('zh'));
+  en.addEventListener('click', () => setUiLanguage('en'));
+  toggle.append(zh, en);
+  return toggle;
+}
+
+function setUiLanguage(next: UiLanguage): void {
+  uiLanguage = next;
+  localStorage.setItem(UI_LANGUAGE_KEY, next);
+  render();
+}
+
 function badge(variant: string, text: string): HTMLElement {
   return el('span', `badge ${variant}`.trim(), text);
+}
+
+function tamaWorkspace(): HTMLElement {
+  const shell = el('main', 'tama-shell');
+  shell.append(tamaSessionHeader(), tamaAudioRibbon());
+  const grid = el('div', 'tama-grid');
+  grid.append(tamaTurnPanel(), tamaDecisionPanel(), tamaMemoryPanel());
+  shell.append(grid);
+  return shell;
+}
+
+function tamaSessionHeader(): HTMLElement {
+  const head = el('section', 'tama-session-head');
+  const title = el('div', 'tama-title');
+  title.append(
+    el('div', 'eyebrow', t('longForm')),
+    el('h2', undefined, t('workspaceTitle')),
+    el('p', undefined, t('workspaceSubtitle')),
+  );
+  const telemetry = el('div', 'session-telemetry');
+  telemetry.append(
+    el('div', 'telemetry-live', `<i></i> ${t('liveSession')}`),
+    el('div', undefined, `<span>${t('session')}</span><strong>${escapeHtml(tamaSession || 'default')}</strong>`),
+    el('div', undefined, `<span>${t('turns')}</span><strong>${state.tamaTurns.length}</strong>`),
+    el('div', undefined, `<span>${t('policy')}</span><strong>${t('conservative')}</strong>`),
+  );
+  const stages = el('div', 'tama-stages');
+  for (const [n, label] of [['01', t('observe')], ['02', t('retrieve')], ['03', t('decide')], ['04', t('writeBack')]]) {
+    const stage = el('div', 'tama-stage');
+    stage.append(el('span', undefined, n), el('strong', undefined, label));
+    stages.append(stage);
+  }
+  const controls = el('div', 'session-controls');
+  controls.append(telemetry, stages);
+  head.append(title, controls);
+  return head;
+}
+
+function tamaAudioRibbon(): HTMLElement {
+  const ribbon = el('section', 'audio-ribbon');
+  const meta = el('div', 'audio-meta');
+  meta.append(
+    el('span', undefined, t('stream')),
+    el('strong', undefined, escapeHtml(tamaAudioFile?.name || tamaSpeaker || t('textMode'))),
+    el('b', undefined, '16 kHz · MONO'),
+  );
+  const waveform = el('div', 'waveform');
+  const heights = [12, 22, 9, 31, 18, 42, 25, 13, 36, 48, 21, 9, 28, 17, 39, 52, 33, 15, 23, 45, 29, 11, 35, 19, 47, 26, 14, 38, 55, 24, 12, 32, 44, 18, 27, 50, 30, 10, 34, 20, 41, 16, 37, 23, 46, 28, 13, 31];
+  for (const height of heights) {
+    const bar = el('i');
+    bar.style.height = `${height}%`;
+    waveform.append(bar);
+  }
+  const clock = el('div', 'audio-clock');
+  clock.append(el('span', undefined, '00:07:30'), el('strong', undefined, state.tamaRunning ? t('analyzing') : t('monitoring')));
+  ribbon.append(meta, waveform, clock);
+  return ribbon;
+}
+
+function tamaTurnPanel(): HTMLElement {
+  const panel = el('section', 'tama-column turn-column');
+  panel.append(tamaPanelHead('01', t('currentTurn'), t('asrObservation')));
+  const fields = el('div', 'tama-form');
+  fields.append(tamaAudioIngestPanel());
+  fields.append(tamaContextPanel());
+
+  const toggle = el('button', 'advanced-toggle', tamaAdvancedOverride ? t('hideAdvanced') : t('advancedOverride')) as HTMLButtonElement;
+  toggle.type = 'button';
+  toggle.addEventListener('click', () => {
+    tamaAdvancedOverride = !tamaAdvancedOverride;
+    render();
+  });
+  const debugWrap = el('div', 'debug-override-wrap');
+  debugWrap.append(el('span', undefined, t('debugOverrideOnly')), toggle);
+  fields.append(debugWrap);
+
+  if (tamaAdvancedOverride) {
+    const transcript = el('label', 'tama-field wide');
+    transcript.append(el('span', undefined, t('asrTranscript')));
+    const ta = el('textarea') as HTMLTextAreaElement;
+    ta.value = tamaText;
+    ta.placeholder = t('transcriptPlaceholder');
+    ta.addEventListener('input', () => { tamaText = ta.value; });
+    transcript.append(ta);
+    fields.append(transcript);
+
+    const nbest = el('label', 'tama-field wide');
+    nbest.append(el('span', undefined, t('nbest')));
+    const nta = el('textarea', 'compact') as HTMLTextAreaElement;
+    nta.value = tamaNbest;
+    nta.addEventListener('input', () => { tamaNbest = nta.value; });
+    nbest.append(nta);
+    fields.append(nbest);
+
+    const uncertainty = el('div', 'uncertainty-row');
+    uncertainty.append(
+      tamaInput(t('lowConfidence'), tamaConfidenceSpan, (value) => { tamaConfidenceSpan = value; }),
+      tamaNumberInput(t('confidence'), tamaConfidence, (value) => { tamaConfidence = value; }),
+    );
+    fields.append(uncertainty);
+
+    const run = el('button', 'tama-run secondary-run', state.tamaRunning ? t('processing') : t('runDecision')) as HTMLButtonElement;
+    run.disabled = state.tamaRunning || !tamaText.trim();
+    run.addEventListener('click', () => void runTamaTurn());
+    fields.append(run);
+  }
+  panel.append(fields, tamaTimeline());
+  return panel;
+}
+
+function tamaAudioIngestPanel(): HTMLElement {
+  const card = el('section', 'audio-ingest-card');
+  const head = el('div', 'audio-ingest-head');
+  head.append(
+    el('div', undefined, `<span>${t('audioFirstInput')}</span><strong>${t('audioGrounded')}</strong>`),
+    el('p', undefined, t('audioFirstBody')),
+  );
+
+  const picker = el('label', 'audio-file-picker');
+  const input = el('input') as HTMLInputElement;
+  input.type = 'file';
+  input.accept = 'audio/*,.wav,.mp3,.m4a,.flac,.ogg';
+  input.addEventListener('change', () => {
+    tamaAudioFile = input.files?.[0] || null;
+    render();
+  });
+  picker.append(
+    input,
+    el('b', undefined, t('chooseAudio')),
+    el('span', undefined, escapeHtml(tamaAudioFile ? `${tamaAudioFile.name} · ${formatBytes(tamaAudioFile.size)}` : t('noAudioSelected'))),
+  );
+
+  const demo = el('label', 'demo-asr-toggle');
+  const demoInput = el('input') as HTMLInputElement;
+  demoInput.type = 'checkbox';
+  demoInput.checked = tamaDemoAsr;
+  demoInput.addEventListener('change', () => {
+    tamaDemoAsr = demoInput.checked;
+    render();
+  });
+  demo.append(
+    demoInput,
+    el('div', undefined, `<strong>${t('demoAsrObservation')}</strong><span>${t('demoAsrBody')}</span>`),
+  );
+
+  const memory = el('label', 'tama-field wide domain-memory-field');
+  memory.append(el('span', undefined, t('domainMemoryInput')));
+  const memoryText = el('textarea', 'compact') as HTMLTextAreaElement;
+  memoryText.value = tamaDomainMemory;
+  memoryText.placeholder = t('domainMemoryPlaceholder');
+  memoryText.addEventListener('input', () => { tamaDomainMemory = memoryText.value; });
+  memory.append(memoryText);
+
+  const run = el('button', 'tama-run audio-run', state.tamaRunning ? t('processing') : t('runAudioTama')) as HTMLButtonElement;
+  run.disabled = state.tamaRunning || (!tamaAudioFile && !tamaDemoAsr);
+  run.addEventListener('click', () => void runTamaAudioTurn());
+  card.append(head, picker, demo, memory, run);
+  return card;
+}
+
+function tamaContextPanel(): HTMLElement {
+  const panel = el('div', 'auto-context');
+  const head = el('div', 'auto-context-head');
+  const title = el('div');
+  title.append(el('span', 'context-pulse'), el('strong', undefined, t('autoContext')));
+  const toggle = el('button', 'context-toggle', tamaContextOverride ? t('useAutomatic') : t('override')) as HTMLButtonElement;
+  toggle.addEventListener('click', () => {
+    tamaContextOverride = !tamaContextOverride;
+    render();
+  });
+  head.append(title, toggle);
+  panel.append(head);
+
+  const observation = (state.tamaResult?.asr_observation || {}) as JsonMap;
+  const decision = (state.tamaResult?.tama_result || state.tamaResult || {}) as JsonMap;
+  const resolvedDomain = String(observation.domain || decision.domain || decision.inferred_domain || t('inferOnRun'));
+  const context = el('div', 'context-grid');
+  context.append(
+    tamaContextItem(t('sessionAuto'), tamaSession, t('persistent')),
+    tamaContextItem(t('speakerAuto'), tamaSpeaker || String(observation.speaker || t('unavailableTextMode')), tamaSpeaker ? t('override') : t('needsAudio')),
+    tamaContextItem(t('domainAuto'), tamaDomain || resolvedDomain, tamaDomain ? t('override') : t('automatic')),
+  );
+  panel.append(context);
+
+  if (tamaContextOverride) {
+    const overrides = el('div', 'context-overrides');
+    overrides.append(
+      tamaInput(t('sessionOverride'), tamaSession, (value) => {
+        tamaSession = value;
+        localStorage.setItem('tama-session-id', value);
+      }),
+      tamaInput(t('speakerOverride'), tamaSpeaker, (value) => { tamaSpeaker = value; }),
+      tamaInput(t('domainOverride'), tamaDomain, (value) => { tamaDomain = value; }),
+    );
+    panel.append(overrides);
+  }
+  return panel;
+}
+
+function tamaContextItem(label: string, value: string, status: string): HTMLElement {
+  const item = el('div', 'context-item');
+  item.append(
+    el('span', undefined, label),
+    el('strong', undefined, escapeHtml(value)),
+    el('em', undefined, escapeHtml(status)),
+  );
+  return item;
+}
+
+function tamaDecisionPanel(): HTMLElement {
+  const panel = el('section', 'tama-column decision-column');
+  panel.append(tamaPanelHead('02', t('decisionEngine'), t('toolPolicy')));
+  const rawResult = state.tamaResult;
+  const result = ((rawResult?.tama_result || rawResult) as JsonMap | null);
+  if (!rawResult || !result) {
+    panel.append(tamaEmpty(t('noDecision'), t('noDecisionBody')));
+    return panel;
+  }
+  if (rawResult.asr_observation) {
+    panel.append(tamaAsrObservationPanel(rawResult.asr_observation as JsonMap));
+  }
+  if (!rawResult.ok || !result.ok) {
+    panel.append(el('div', 'tama-error', escapeHtml(String(rawResult.error || result.error || 'Decision failed'))));
+    return panel;
+  }
+
+  const final = el('div', 'final-transcript');
+  final.append(
+    el('span', undefined, t('finalTranscript')),
+    el('strong', undefined, escapeHtml(String(result.final_text || result.input_text || ''))),
+  );
+  panel.append(tamaFourStreamPanel(result.evidence_streams as JsonMap | undefined, result.joint_decision as JsonMap | undefined));
+  panel.append(final);
+
+  const spans = (result.suspicious_spans || []) as JsonMap[];
+  const actions = (result.actions || []) as JsonMap[];
+  const packets = (result.evidence_packets || {}) as Record<string, JsonMap[]>;
+  if (!spans.length) panel.append(tamaEmpty(t('noSuspiciousSpan'), t('keptTurn')));
+  for (const span of spans) {
+    const action = actions.find((item) => item.span_id === span.span_id) || {};
+    const card = el('article', 'evidence-card');
+    const top = el('div', 'evidence-top');
+    top.append(
+      el('div', 'span-name', `"${escapeHtml(String(span.text || ''))}"`),
+      el('span', `action action-${String(action.action || 'KEEP').toLowerCase()}`, escapeHtml(String(action.action || 'KEEP'))),
+    );
+    const meter = el('div', 'score-meter');
+    const fill = el('i');
+    fill.style.width = `${Math.round(Number(span.score || 0) * 100)}%`;
+    meter.append(fill);
+    card.append(top, meter, el('div', 'reason-line', (span.reasons || []).map((reason: string) => escapeHtml(reason)).join(' · ')));
+
+    const evidence = el('div', 'evidence-list');
+    for (const item of (packets[String(span.span_id)] || []).slice(0, 4)) {
+      const row = el('div', 'evidence-row');
+      row.append(
+        el('strong', undefined, escapeHtml(String(item.candidate || ''))),
+        el('span', undefined, escapeHtml(String(item.type || item.source || 'evidence'))),
+        el('b', undefined, Number(item.score || 0).toFixed(2)),
+      );
+      evidence.append(row);
+    }
+    if (evidence.childElementCount) card.append(evidence);
+    panel.append(card);
+  }
+  return panel;
+}
+
+function tamaAsrObservationPanel(observation: JsonMap): HTMLElement {
+  const card = el('section', 'asr-observation-card');
+  const nbest = Array.isArray(observation.nbest) ? observation.nbest : [];
+  const confidence = observation.confidence && typeof observation.confidence === 'object' ? observation.confidence as JsonMap : {};
+  const source = String(observation.source || '');
+  const modeLabel = source === 'demo_asr_observation'
+    ? t('demoAsrObservation')
+    : observation.two_pass === true ? 'two-pass ASR' : 'raw ASR';
+  card.append(
+    el('span', undefined, t('asrGenerated')),
+    el('strong', undefined, escapeHtml(String(observation.text || ''))),
+  );
+  const meta = el('div', 'asr-observation-meta');
+  meta.append(
+    el('b', undefined, `${t('modelTranscript')} · ${modeLabel}`),
+    el('b', undefined, `n-best ${nbest.length}`),
+    el('b', undefined, `confidence ${Object.keys(confidence).length}`),
+  );
+  if (observation.domain) meta.append(el('b', undefined, escapeHtml(String(observation.domain))));
+  card.append(meta);
+  return card;
+}
+
+function tamaFourStreamPanel(streams?: JsonMap, joint?: JsonMap): HTMLElement {
+  const panel = el('section', 'four-stream-panel');
+  const head = el('div', 'four-stream-head');
+  const coverage = Number(joint?.coverage || 0);
+  head.append(
+    el('div', undefined, `<span>${t('fourStreams')}</span><strong>${t('jointPolicy')}</strong>`),
+    el('b', undefined, `${t('coverage')} ${coverage}/4`),
+  );
+  panel.append(head);
+
+  const items: Array<[string, string, JsonMap]> = [
+    ['audio_evidence', t('audioEvidence'), (streams?.audio_evidence || {}) as JsonMap],
+    ['asr_uncertainty', t('asrUncertainty'), (streams?.asr_uncertainty || {}) as JsonMap],
+    ['temporal_memory', t('temporalMemory'), (streams?.temporal_memory || {}) as JsonMap],
+    ['domain_knowledge', t('domainKnowledge'), (streams?.domain_knowledge || {}) as JsonMap],
+  ];
+  const grid = el('div', 'four-stream-grid');
+  for (const [key, label, data] of items) {
+    const available = Boolean(data.available);
+    const card = el('div', `stream-card stream-${key} ${available ? 'available' : 'missing'}`);
+    const signals = Array.isArray(data.signals) ? data.signals : [];
+    const detail = streamDetail(key, data);
+    card.append(
+      el('span', undefined, label),
+      el('strong', undefined, available ? t('streamAvailable') : t('streamMissing')),
+      el('p', undefined, escapeHtml(detail)),
+      el('em', undefined, escapeHtml(signals.slice(0, 3).join(' · ') || '-')),
+    );
+    grid.append(card);
+  }
+  panel.append(grid);
+  return panel;
+}
+
+function streamDetail(key: string, data: JsonMap): string {
+  if (key === 'audio_evidence') return `${data.localized_spans || 0} spans${data.speaker ? ` · ${data.speaker}` : ''}`;
+  if (key === 'asr_uncertainty') return `${data.nbest_count || 0} n-best · ${Object.keys((data.low_confidence || {}) as JsonMap).length} low-conf`;
+  if (key === 'temporal_memory') return `${data.items || 0} items · ${data.trusted_items || 0} trusted`;
+  if (key === 'domain_knowledge') return `${((data.candidates || []) as unknown[]).length} candidates${data.domain ? ` · ${data.domain}` : ''}`;
+  return '';
+}
+
+function tamaMemoryPanel(): HTMLElement {
+  const panel = el('section', 'tama-column memory-column');
+  panel.append(tamaPanelHead('03', t('temporalMemory'), t('selectiveWrite')));
+  const result = state.tamaResult;
+  const memory = (result?.memory_view || []) as JsonMap[];
+  const updates = (result?.memory_updates || []) as JsonMap[];
+  const groups = [
+    ['speaker', t('speakerMemory'), t('speakerMemorySub')],
+    ['session', t('sessionMemory'), t('sessionMemorySub')],
+    ['domain', t('domainLexicon'), t('domainLexiconSub')],
+    ['correction', t('correctionMemory'), t('correctionMemorySub')],
+  ];
+
+  for (const [type, title, subtitle] of groups) {
+    const block = el('div', `memory-block memory-${type}`);
+    const head = el('div', 'memory-head');
+    const label = el('div');
+    label.append(el('strong', undefined, title), el('span', undefined, subtitle));
+    const items = memory.filter((item) => item.type === type);
+    head.append(label, el('b', undefined, String(items.length)));
+    block.append(head);
+    if (!items.length) {
+      block.append(el('div', 'memory-empty', t('noActiveMemory')));
+    } else {
+      for (const item of items.slice(0, 4)) {
+        const row = el('div', 'memory-item');
+        row.append(
+          el('span', undefined, escapeHtml(String(item.value || item.key || ''))),
+          el('em', `status-${String(item.status || 'tentative')}`, escapeHtml(String(item.status || 'tentative'))),
+        );
+        block.append(row);
+      }
+    }
+    panel.append(block);
+  }
+
+  if (updates.length) {
+    const audit = el('div', 'audit-box');
+    audit.append(el('strong', undefined, t('memoryWriteBack')));
+    for (const item of updates) {
+      audit.append(el('div', undefined, `${escapeHtml(String(item.op || 'write'))} · ${escapeHtml(String(item.type || 'memory'))} · ${escapeHtml(String(item.value || ''))}`));
+    }
+    panel.append(audit);
+  }
+  return panel;
+}
+
+function tamaPanelHead(index: string, title: string, subtitle: string): HTMLElement {
+  const head = el('div', 'tama-panel-head');
+  const label = el('div', 'panel-title');
+  label.append(el('b', undefined, index), el('h3', undefined, title));
+  head.append(label, el('span', undefined, subtitle));
+  return head;
+}
+
+function tamaEmpty(title: string, text: string): HTMLElement {
+  const empty = el('div', 'tama-empty');
+  empty.append(el('strong', undefined, title), el('span', undefined, text));
+  return empty;
+}
+
+function tamaInput(label: string, value: string, update: (value: string) => void): HTMLElement {
+  const field = el('label', 'tama-field');
+  field.append(el('span', undefined, label));
+  const input = el('input') as HTMLInputElement;
+  input.value = value;
+  input.addEventListener('input', () => update(input.value));
+  field.append(input);
+  return field;
+}
+
+function tamaNumberInput(label: string, value: number, update: (value: number) => void): HTMLElement {
+  const field = el('label', 'tama-field');
+  field.append(el('span', undefined, label));
+  const input = el('input') as HTMLInputElement;
+  input.type = 'number';
+  input.min = '0';
+  input.max = '1';
+  input.step = '0.01';
+  input.value = String(value);
+  input.addEventListener('input', () => update(Math.max(0, Math.min(1, Number(input.value) || 0))));
+  field.append(input);
+  return field;
+}
+
+function tamaTimeline(): HTMLElement {
+  const timeline = el('div', 'turn-timeline');
+  timeline.append(el('div', 'timeline-label', `${t('timeline')} · ${state.tamaTurns.length} ${t('turns')}`));
+  if (!state.tamaTurns.length) {
+    timeline.append(el('div', 'memory-empty', t('noPriorTurns')));
+    return timeline;
+  }
+  const recent = state.tamaTurns.slice(-4);
+  for (const [index, turn] of recent.entries()) {
+    const row = el('div', 'turn-row');
+    row.append(
+      el('b', undefined, String(state.tamaTurns.length - recent.length + index + 1).padStart(2, '0')),
+      el('span', undefined, escapeHtml(String(turn.speaker || 'Unknown'))),
+      el('p', undefined, escapeHtml(String(turn.final_text || turn.input_text || ''))),
+      el('em', undefined, escapeHtml(String(turn.action || 'KEEP'))),
+    );
+    timeline.append(row);
+  }
+  return timeline;
 }
 
 function layout(): HTMLElement {
@@ -739,6 +1419,8 @@ function textCorrectPanel(): HTMLElement {
   const p = el('div', 'panel');
   const head = el('h3');
   head.append(document.createTextNode('文本自动纠错'));
+  const domainLabel = textCorrectDomainLabel(state.textCorrect);
+  if (domainLabel) head.append(el('span', 'tc-domain-badge', escapeHtml(domainLabel)));
   if (state.textCorrectRunning) head.append(el('span', 'count', '纠错中…'));
   if (state.textCorrect?.ok) {
     const diffs = (state.textCorrect.diff || []) as JsonMap[];
@@ -1276,6 +1958,79 @@ async function doTranscribe() {
   }
 }
 
+async function runTamaTurn() {
+  const text = tamaText.trim();
+  if (!text || state.tamaRunning) return;
+  state.tamaRunning = true;
+  render();
+  try {
+    const confidence: Record<string, number> = {};
+    if (tamaConfidenceSpan.trim()) confidence[tamaConfidenceSpan.trim()] = tamaConfidence;
+    const result = await postJson<JsonMap>('/api/tama/process-turn', {
+      text,
+      session_id: tamaSession.trim() || 'default',
+      speaker: tamaSpeaker.trim() || null,
+      domain: tamaDomain.trim() || null,
+      nbest: tamaNbest.split('\n').map((item) => item.trim()).filter(Boolean),
+      confidence,
+      persist_memory: true,
+      interactive: true,
+    });
+    state.tamaResult = result;
+    recordTamaTurn(result, text);
+  } catch (error: any) {
+    state.tamaResult = { ok: false, error: String(error?.message || error) };
+  } finally {
+    state.tamaRunning = false;
+    render();
+  }
+}
+
+async function runTamaAudioTurn() {
+  if ((!tamaAudioFile && !tamaDemoAsr) || state.tamaRunning) return;
+  state.tamaRunning = true;
+  render();
+  try {
+    const fd = new FormData();
+    const audio = tamaAudioFile || new File(['demo-asr-observation'], 'demo-asr-observation.wav', { type: 'audio/wav' });
+    fd.append('file', audio);
+    fd.append('session_id', tamaSession.trim() || 'default');
+    if (tamaSpeaker.trim()) fd.append('speaker', tamaSpeaker.trim());
+    if (tamaDomain.trim()) fd.append('domain', tamaDomain.trim());
+    fd.append('persist_memory', 'true');
+    fd.append('interactive', 'true');
+    fd.append('two_pass', 'false');
+    fd.append('demo_asr', String(tamaDemoAsr));
+    fd.append('domain_memory', tamaDomainMemory);
+    fd.append('top_k', '30');
+    const result = await postForm<JsonMap>('/api/tama/process-audio', fd);
+    state.tamaResult = result;
+    const observation = (result.asr_observation || {}) as JsonMap;
+    if (observation.text) tamaText = String(observation.text);
+    if (Array.isArray(observation.nbest)) tamaNbest = observation.nbest.join('\n');
+    if (observation.speaker && !tamaSpeaker) tamaSpeaker = String(observation.speaker);
+    if (observation.domain && !tamaDomain) tamaDomain = String(observation.domain);
+    recordTamaTurn(result, String(observation.text || audio.name));
+  } catch (error: any) {
+    state.tamaResult = { ok: false, error: String(error?.message || error) };
+  } finally {
+    state.tamaRunning = false;
+    render();
+  }
+}
+
+function recordTamaTurn(result: JsonMap, fallbackText: string): void {
+  const decision = (result.tama_result || result) as JsonMap;
+  const actions = (decision.actions || []) as JsonMap[];
+  const observation = (result.asr_observation || {}) as JsonMap;
+  state.tamaTurns = [...state.tamaTurns, {
+    input_text: observation.text || decision.input_text || fallbackText,
+    final_text: decision.final_text || result.final_text || observation.text || fallbackText,
+    speaker: decision.speaker || observation.speaker || tamaSpeaker.trim() || 'Unknown',
+    action: actions[0]?.action || 'KEEP',
+  }];
+}
+
 async function doIngest() {
   const terms = ingestText.split(/[\n,，、]/).map((s) => s.trim()).filter(Boolean);
   if (!terms.length || state.dictRunning) return;
@@ -1415,6 +2170,12 @@ function renderMarkdown(text: string): string {
 function escapeHtml(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 }
+function formatBytes(size: number): string {
+  if (!Number.isFinite(size) || size <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  const index = Math.min(Math.floor(Math.log(size) / Math.log(1024)), units.length - 1);
+  return `${(size / 1024 ** index).toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
+}
 function shortToolName(name?: string): string {
   if (!name) return 'tool';
   return name.replace(/^mcp__asr_agent__/, '');
@@ -1424,6 +2185,13 @@ function prettyResult(s: string): string {
   try { return JSON.stringify(JSON.parse(s), null, 2); } catch { return s; }
 }
 function autoGrow(ta: HTMLTextAreaElement) { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 160) + 'px'; }
+
+function textCorrectDomainLabel(result: JsonMap | null): string {
+  if (!result?.ok) return '';
+  if (typeof result.domain === 'string' && result.domain.trim()) return result.domain.trim();
+  if (typeof result.inferred_domain === 'string' && result.inferred_domain.trim()) return result.inferred_domain.trim();
+  return '';
+}
 
 function attachSplitDrag(divider: HTMLElement) {
   divider.addEventListener('mousedown', (event) => {

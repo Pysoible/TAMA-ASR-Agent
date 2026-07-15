@@ -1,4 +1,4 @@
-"""Claude Code SDK MCP server exposing the two ASR domain-term tools.
+"""Claude Code SDK MCP server exposing ASR/TAMA agent tools.
 
 Pattern copied from the RecursiveTime harness: each @tool takes an args dict,
 calls a Python callback, and returns a JSON text result. Every tool requires an
@@ -46,6 +46,7 @@ def create_asr_mcp_server(
     *,
     update_dictionary: Callable[[dict[str, Any]], Any],
     recognize_and_correct: Callable[[dict[str, Any]], Any],
+    tama_process_turn: Callable[[dict[str, Any]], Any] | None = None,
     transcribe_audio: Callable[[dict[str, Any]], Any] | None = None,
     evaluate_asr: Callable[[dict[str, Any]], Any] | None = None,
 ) -> Any:
@@ -108,6 +109,47 @@ def create_asr_mcp_server(
 
     tools.append(_recognize_and_correct)
 
+    if tama_process_turn is not None:
+        @tool(
+            name="tama_process_turn",
+            description=(
+                "运行 TAMA: Time-Aware Memory-Augmented ASR Agent 的单轮长语音转写决策流程。"
+                "工具会维护/读取 temporal memory，结合 speaker/session/domain/correction memory、n-best/置信度、"
+                "TAMA 显式领域候选与 ASR alternatives，生成 suspicious spans、evidence packets、KEEP/RETRIEVE/CORRECT/ASK/WRITE/IGNORE "
+                "动作、保守记忆写回和 audit trail。适合长程对话中同一实体随时间漂移、说话人习惯、领域术语和用户纠错反馈的场景。"
+            ),
+            input_schema=_require_intend({
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string", "description": "当前 ASR 1-best 转写文本"},
+                    "speaker": {"type": "string", "description": "可选，说话人 ID，如 S1/S2"},
+                    "session_id": {"type": "string", "description": "会话 ID，用于跨 turn 持久化 temporal memory"},
+                    "domain": {"type": "string", "description": "可选，已知领域；不填则自动推断/软提示"},
+                    "auto_domain": {"type": "boolean", "description": "未指定 domain 时是否自动推断主导领域，默认 true"},
+                    "top_k": {"type": "integer", "description": "TAMA 候选/证据数量上限，默认30"},
+                    "mode": {"type": "string", "enum": ["correct", "retrieve_only"]},
+                    "nbest": {"type": "array", "items": {"type": "string"}, "description": "可选 ASR n-best 列表，用于不确定性触发"},
+                    "confidence": {
+                        "type": "object",
+                        "additionalProperties": {"type": "number"},
+                        "description": "可选 span->confidence 映射；低置信 span 会触发 evidence review",
+                    },
+                    "memory_items": {"type": "array", "items": {"type": "object"}, "description": "可选外部注入记忆项"},
+                    "domain_candidates": {"type": "array", "items": {"type": "string"}, "description": "可选 TAMA 独立领域候选词，不来自旧词库"},
+                    "use_legacy_dictionary": {"type": "boolean", "description": "兼容旧 demo 时才开启；默认 false，TAMA 不调用旧领域词库"},
+                    "persist_memory": {"type": "boolean", "description": "是否写回会话记忆，默认 true"},
+                    "interactive": {"type": "boolean", "description": "歧义时是否允许 ASK 动作"},
+                    "user_confirmed": {"type": "boolean", "description": "本轮纠错是否由用户确认，确认后写入 trusted memory"},
+                    "corrected_text": {"type": "string", "description": "可选，外部已确认的最终转写"},
+                },
+                "required": ["text"],
+            }),
+        )
+        async def _tama_process_turn(args: dict[str, Any]) -> dict[str, Any]:
+            return text_result(await _maybe_await(tama_process_turn(_without_intend(args))))
+
+        tools.append(_tama_process_turn)
+
     if transcribe_audio is not None:
         @tool(
             name="transcribe_audio",
@@ -165,6 +207,7 @@ def allowed_tool_names() -> list[str]:
     return [
         f"mcp__{MCP_SERVER_NAME}__update_dictionary",
         f"mcp__{MCP_SERVER_NAME}__recognize_and_correct",
+        f"mcp__{MCP_SERVER_NAME}__tama_process_turn",
         f"mcp__{MCP_SERVER_NAME}__transcribe_audio",
         f"mcp__{MCP_SERVER_NAME}__evaluate_asr",
     ]
